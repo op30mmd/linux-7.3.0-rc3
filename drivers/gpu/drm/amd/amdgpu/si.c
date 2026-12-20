@@ -1420,16 +1420,35 @@ static int si_gpu_pci_config_reset(struct amdgpu_device *adev)
 
 static int si_asic_supports_baco(struct amdgpu_device *adev)
 {
-	return 0;
+	switch (adev->asic_type) {
+	case CHIP_OLAND:
+		/* Oland runs the PowerPlay backend; the support is
+		 * answered by si_get_bamaco_support() from the
+		 * firmware-provided capability the Windows Oland
+		 * driver checks too (BIF dword 0x14d7, bit 0x2). */
+		return amdgpu_dpm_is_baco_supported(adev);
+	default:
+		return 0;
+	}
 }
 
 static enum amd_reset_method
 si_asic_reset_method(struct amdgpu_device *adev)
 {
-	if (amdgpu_reset_method == AMD_RESET_METHOD_PCI)
+	if (amdgpu_reset_method == AMD_RESET_METHOD_PCI ||
+	    amdgpu_reset_method == AMD_RESET_METHOD_LEGACY)
 		return amdgpu_reset_method;
-	else if (amdgpu_reset_method != AMD_RESET_METHOD_LEGACY &&
-		 amdgpu_reset_method != -1)
+
+	if (amdgpu_reset_method == AMD_RESET_METHOD_BACO) {
+		if (si_asic_supports_baco(adev))
+			return AMD_RESET_METHOD_BACO;
+
+		dev_warn(adev->dev,
+			 "BACO reset not supported, using legacy instead\n");
+		return AMD_RESET_METHOD_LEGACY;
+	}
+
+	if (amdgpu_reset_method != -1)
 		dev_warn(adev->dev, "Specified reset method:%d isn't supported, using AUTO instead.\n",
 			 amdgpu_reset_method);
 
@@ -1444,6 +1463,10 @@ static int si_asic_reset(struct amdgpu_device *adev)
 	case AMD_RESET_METHOD_PCI:
 		dev_info(adev->dev, "PCI reset\n");
 		r = amdgpu_device_pci_reset(adev);
+		break;
+	case AMD_RESET_METHOD_BACO:
+		dev_info(adev->dev, "BACO reset\n");
+		r = amdgpu_dpm_baco_reset(adev);
 		break;
 	default:
 		dev_info(adev->dev, "PCI CONFIG reset\n");
@@ -1815,6 +1838,9 @@ static int si_set_uvd_clocks(struct amdgpu_device *adev, u32 vclk, u32 dclk)
 	/* Set VCO_MODE to 1 */
 	WREG32_P(CG_UPLL_FUNC_CNTL, UPLL_VCO_MODE_MASK, ~UPLL_VCO_MODE_MASK);
 
+	/* Power up the UPLL bandgap before clearing sleep/reset (BACO powers it down) */
+	WREG32_P(CG_UPLL_FUNC_CNTL_4, 0, ~UPLL_BG_PDN_MASK);
+
 	/* Disable sleep mode */
 	WREG32_P(CG_UPLL_FUNC_CNTL, 0, ~UPLL_SLEEP_MASK);
 
@@ -1949,6 +1975,9 @@ static int si_set_vce_clocks(struct amdgpu_device *adev, u32 evclk, u32 ecclk)
 	/* Set VCO_MODE to 1 */
 	WREG32_SMC_P(CG_VCEPLL_FUNC_CNTL, VCEPLL_VCO_MODE_MASK,
 		     ~VCEPLL_VCO_MODE_MASK);
+
+	/* Power up the VCEPLL bandgap before clearing sleep/reset (BACO powers it down) */
+	WREG32_SMC_P(CG_VCEPLL_FUNC_CNTL_4, 0, ~VCEPLL_BG_PDN_MASK);
 
 	/* Toggle VCEPLL_SLEEP to 1 then back to 0 */
 	WREG32_SMC_P(CG_VCEPLL_FUNC_CNTL, VCEPLL_SLEEP_MASK,
@@ -2123,11 +2152,13 @@ static int si_common_early_init(struct amdgpu_ip_block *ip_block)
 			/*AMD_CG_SUPPORT_GFX_CGCG |*/
 			AMD_CG_SUPPORT_GFX_CGLS |
 			AMD_CG_SUPPORT_GFX_CGTS |
+			AMD_CG_SUPPORT_GFX_CGTS_LS |
 			AMD_CG_SUPPORT_GFX_CP_LS |
 			AMD_CG_SUPPORT_GFX_RLC_LS |
 			AMD_CG_SUPPORT_MC_LS |
 			AMD_CG_SUPPORT_MC_MGCG |
 			AMD_CG_SUPPORT_SDMA_MGCG |
+			AMD_CG_SUPPORT_SDMA_LS |
 			AMD_CG_SUPPORT_BIF_LS |
 			AMD_CG_SUPPORT_UVD_MGCG |
 			AMD_CG_SUPPORT_HDP_LS |
@@ -2688,6 +2719,33 @@ static const struct amdgpu_ip_block_version si_common_ip_block =
 	.funcs = &si_common_ip_funcs,
 };
 
+/* Which DPM backend this SI die gets: the PowerPlay si_hwmgr port or the
+ * legacy si_dpm block. amdgpu.si_powerplay overrides the default, which
+ * is PowerPlay only where it has been validated on hardware.
+ */
+static bool si_use_powerplay(struct amdgpu_device *adev)
+{
+	bool validated = adev->asic_type == CHIP_OLAND;
+
+	if (amdgpu_si_powerplay == 0)
+		return false;
+	if (amdgpu_si_powerplay > 0) {
+		if (!validated)
+			dev_info(adev->dev,
+				 "si: PowerPlay DPM on an unvalidated SI die, si_powerplay=0 selects legacy si_dpm\n");
+		return true;
+	}
+	return validated;
+}
+
+static void si_add_smu_ip_block(struct amdgpu_device *adev)
+{
+	if (si_use_powerplay(adev))
+		amdgpu_device_ip_block_add(adev, &pp_smu_ip_block);
+	else
+		amdgpu_device_ip_block_add(adev, &si_smu_ip_block);
+}
+
 int si_set_ip_blocks(struct amdgpu_device *adev)
 {
 	switch (adev->asic_type) {
@@ -2699,7 +2757,7 @@ int si_set_ip_blocks(struct amdgpu_device *adev)
 		amdgpu_device_ip_block_add(adev, &si_ih_ip_block);
 		amdgpu_device_ip_block_add(adev, &gfx_v6_0_ip_block);
 		amdgpu_device_ip_block_add(adev, &si_dma_ip_block);
-		amdgpu_device_ip_block_add(adev, &si_smu_ip_block);
+		si_add_smu_ip_block(adev);
 		if (adev->enable_virtual_display)
 			amdgpu_device_ip_block_add(adev, &amdgpu_vkms_ip_block);
 #if defined(CONFIG_DRM_AMD_DC) && defined(CONFIG_DRM_AMD_DC_SI)
@@ -2715,9 +2773,9 @@ int si_set_ip_blocks(struct amdgpu_device *adev)
 		amdgpu_device_ip_block_add(adev, &si_common_ip_block);
 		amdgpu_device_ip_block_add(adev, &gmc_v6_0_ip_block);
 		amdgpu_device_ip_block_add(adev, &si_ih_ip_block);
+		si_add_smu_ip_block(adev);
 		amdgpu_device_ip_block_add(adev, &gfx_v6_0_ip_block);
 		amdgpu_device_ip_block_add(adev, &si_dma_ip_block);
-		amdgpu_device_ip_block_add(adev, &si_smu_ip_block);
 		if (adev->enable_virtual_display)
 			amdgpu_device_ip_block_add(adev, &amdgpu_vkms_ip_block);
 #if defined(CONFIG_DRM_AMD_DC) && defined(CONFIG_DRM_AMD_DC_SI)
@@ -2734,7 +2792,7 @@ int si_set_ip_blocks(struct amdgpu_device *adev)
 		amdgpu_device_ip_block_add(adev, &si_ih_ip_block);
 		amdgpu_device_ip_block_add(adev, &gfx_v6_0_ip_block);
 		amdgpu_device_ip_block_add(adev, &si_dma_ip_block);
-		amdgpu_device_ip_block_add(adev, &si_smu_ip_block);
+		si_add_smu_ip_block(adev);
 		if (adev->enable_virtual_display)
 			amdgpu_device_ip_block_add(adev, &amdgpu_vkms_ip_block);
 		break;

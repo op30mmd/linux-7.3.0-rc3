@@ -34,6 +34,7 @@
 struct pp_hwmgr;
 struct phm_fan_speed_info;
 struct pp_atomctrl_voltage_table;
+struct drm_printer;
 
 /* Decode legacy unsigned Q24.8 watts to internal milliwatts. */
 #define PP_PWR_Q24_8_TO_MW(power) \
@@ -368,6 +369,19 @@ struct pp_hwmgr_func {
 	ssize_t (*get_gpu_metrics)(struct pp_hwmgr *hwmgr, void **table);
 	int (*gfx_state_change)(struct pp_hwmgr *hwmgr, uint32_t state);
 	void (*notify_ac_dc)(struct pp_hwmgr *hwmgr);
+	/* GPU hang: snapshot the power management state before the reset
+	 * (dump_state), then print that snapshot into the devcoredump
+	 * (print_state)
+	 */
+	void (*dump_state)(struct pp_hwmgr *hwmgr);
+	void (*print_state)(struct pp_hwmgr *hwmgr, struct drm_printer *p);
+	/* dump one power state (legacy si_dpm_print_power_state()) and the
+	 * performance level the GPU currently runs on (legacy
+	 * si_dpm_debugfs_print_current_performance_level())
+	 */
+	void (*print_power_state)(struct pp_hwmgr *hwmgr, const void *ps);
+	void (*debugfs_print_current_performance_level)(struct pp_hwmgr *hwmgr,
+							struct seq_file *m);
 };
 
 struct pp_table_func {
@@ -831,6 +845,7 @@ int hwmgr_handle_task(struct pp_hwmgr *hwmgr,
 
 int smu7_init_function_pointers(struct pp_hwmgr *hwmgr);
 int smu8_init_function_pointers(struct pp_hwmgr *hwmgr);
+int si_init_function_pointers(struct pp_hwmgr *hwmgr);
 int vega12_hwmgr_init(struct pp_hwmgr *hwmgr);
 int vega20_hwmgr_init(struct pp_hwmgr *hwmgr);
 
