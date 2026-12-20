@@ -2927,6 +2927,10 @@ static s64 amdgpu_ttm_evict_for_keep_pid_cb(struct ttm_lru_walk *walk,
 	return ret;
 }
 
+static const struct ttm_lru_walk_ops amdgpu_ttm_evict_for_keep_pid_ops = {
+	.process_bo = amdgpu_ttm_evict_for_keep_pid_cb,
+};
+
 /**
  * amdgpu_ttm_evict_vram_for_keep_pid - evict VRAM except protected PID's BOs
  * @adev: amdgpu device object
@@ -2949,7 +2953,7 @@ int amdgpu_ttm_evict_vram_for_keep_pid(struct amdgpu_device *adev)
 	struct ttm_operation_ctx ctx = { };
 	struct amdgpu_ttm_evict_for_keep_pid_walk ew = {
 		.walk = {
-			.process_bo = amdgpu_ttm_evict_for_keep_pid_cb,
+			.ops = &amdgpu_ttm_evict_for_keep_pid_ops,
 			.arg = {
 				.ctx = &ctx,
 				.trylock_only = true,

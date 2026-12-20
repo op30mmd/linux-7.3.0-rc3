@@ -256,11 +256,6 @@ static void pp_late_fini(struct amdgpu_ip_block *ip_block)
 }
 
 
-static bool pp_is_idle(struct amdgpu_ip_block *ip_block)
-{
-	return false;
-}
-
 static void pp_dump_ip_state(struct amdgpu_ip_block *ip_block)
 {
 	struct pp_hwmgr *hwmgr = ip_block->adev->powerplay.pp_handle;
