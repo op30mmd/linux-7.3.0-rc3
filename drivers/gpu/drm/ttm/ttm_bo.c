@@ -809,7 +809,7 @@ s64 ttm_bo_evict_cgroup(struct ttm_device *bdev,
 {
 	struct ttm_bo_evict_walk evict_walk = {
 		.walk = {
-			.process_bo = ttm_bo_evict_cb,
+			.ops = &ttm_evict_walk_ops,
 			.arg = { .ctx = ctx },
 		},
 		.alloc_state = &(struct ttm_bo_alloc_state) {
