@@ -1,0 +1,56 @@
+# amdgpu SI/Oland KUnit tests
+
+KUnit tests driving the Southern Islands (SI) / Oland amdgpu code paths
+against an emulated device. No real GPU is needed.
+
+## Running
+
+From the top of the kernel tree:
+
+```
+python3 tools/testing/kunit/kunit.py run \
+    --kunitconfig=drivers/gpu/drm/amd/amdgpu/tests \
+    --kunitconfig=tools/testing/kunit/configs/coverage_uml.config \
+    --build_dir=/tmp/kunit-si --jobs=$(nproc)
+```
+
+`coverage_uml.config` instruments the build for GCOV. Coverage can then be
+read from the build directory, for example:
+
+```
+gcovr -r $PWD --filter 'drivers/gpu/drm/amd/' /tmp/kunit-si
+```
+
+## What is emulated
+
+* **MMIO**: a 1 MiB register file registered as a UML `logic_iomem` region and
+  mapped with `ioremap()`. Register reads return what previous writes stored.
+* **PCI**: a fake `pci_dev` on a fake `pci_bus` with a config-space `pci_ops`
+  callback and a real `pci_host_bridge`, plus a BAR0 resource covering VRAM.
+* **ATOM/VBIOS**: a synthetic `atom_context` whose master data table points at
+  zeroed data tables (currently `FirmwareInfo`). PowerPlay reads its table from
+  `hwmgr->soft_pp_table`, built by the test as a minimal format-revision-6
+  table with one boot-classified state.
+* **SMC**: a shadow SRAM plus SYSCON register bank behind
+  `SMC_IND_INDEX_0`/`SMC_IND_DATA_0`. The mailbox acknowledges every message
+  written to `SMC_MESSAGE_0` with `PPSMC_Result_OK`, and the SRAM holds a
+  firmware header version so the SMC init paths run.
+* **Firmware**: dummy `amdgpu/oland_*.bin` files are embedded through
+  `CONFIG_EXTRA_FIRMWARE`; their header `size_bytes` matches the file size so
+  `amdgpu_ucode_validate()` accepts them.
+
+## Test cases
+
+* `si_oland_set_ip_blocks`: the Oland IP block list.
+* `si_oland_ip_early_init`: early init for every block.
+* `si_oland_ip_early_late_sw_init`: early/late/sw init for every block.
+* `si_oland_ip_hw_init`: hw init for the common, GMC, IH, GFX, SDMA and DCE
+  blocks with fake ring backing memory.
+* `si_oland_pp_hw_init`: the PowerPlay/SMC hardware init path.
+
+## Known gaps
+
+UVD/VCE (need valid microcode images), the legacy `si_dpm` backend (not used
+when PowerPlay is enabled) and deep display programming are not exercised.
+Paths that need real VBIOS command tables or firmware behaviour still stop
+early; the emulated SMC only acknowledges the mailbox.

@@ -1,0 +1,20 @@
+CONFIG_KUNIT=y
+CONFIG_PCI=y
+CONFIG_DRM=y
+CONFIG_DRM_AMDGPU=y
+CONFIG_DRM_AMDGPU_SI=y
+CONFIG_DRM_TTM=y
+CONFIG_DRM_KUNIT_TEST_HELPERS=y
+CONFIG_DRM_AMDGPU_KUNIT_TEST=y
+CONFIG_DEBUG_FS=y
+CONFIG_FW_LOADER=y
+CONFIG_HWMON=y
+CONFIG_I2C=y
+CONFIG_POWER_SUPPLY=y
+CONFIG_CRC16=y
+CONFIG_FW_LOADER=y
+CONFIG_EXTRA_FIRMWARE="amdgpu/oland_pfp.bin amdgpu/oland_me.bin amdgpu/oland_ce.bin amdgpu/oland_rlc.bin amdgpu/oland_mc.bin amdgpu/oland_smc.bin amdgpu/oland_k_smc.bin amdgpu/oland_uvd.bin amdgpu/oland_vce.bin"
+CONFIG_EXTRA_FIRMWARE_DIR="/lib/firmware"
+
+# Limit stack size to 1280
+CONFIG_FRAME_WARN=1280
