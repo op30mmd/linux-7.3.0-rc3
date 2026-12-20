@@ -239,95 +239,6 @@ static ssize_t amdgpu_device_get_pcie_replay_count(struct device *dev,
 static DEVICE_ATTR(pcie_replay_count, 0444,
 		amdgpu_device_get_pcie_replay_count, NULL);
 
-static ssize_t amdgpu_evict_vram_show(struct device *dev,
-				      struct device_attribute *attr,
-				      char *buf)
-{
-	struct drm_device *ddev = dev_get_drvdata(dev);
-	struct amdgpu_device *adev = drm_to_adev(ddev);
-	u64 vram_used, gtt_used;
-
-	vram_used = ttm_resource_manager_used(&adev->mman.vram_mgr.manager) ?
-		ttm_resource_manager_usage(&adev->mman.vram_mgr.manager) : 0;
-	gtt_used = ttm_resource_manager_usage(&adev->mman.gtt_mgr.manager);
-
-	return sysfs_emit(buf, "vram_used: %llu MB, gtt_used: %llu MB\n",
-			  vram_used >> 20, gtt_used >> 20);
-}
-
-static ssize_t amdgpu_evict_vram_store(struct device *dev,
-				       struct device_attribute *attr,
-				       const char *buf, size_t count)
-{
-	struct drm_device *ddev = dev_get_drvdata(dev);
-	struct amdgpu_device *adev = drm_to_adev(ddev);
-	int r;
-
-	/* One-shot, upstream semantics: ignore the written value.
-	 * Persistent mode (latching + failing future VRAM allocs) broke
-	 * display on SI: DCE scanout must pin in visible VRAM, the alloc
-	 * guard turned that into -ENOMEM ("Failed to pin framebuffer"),
-	 * then gfx hung ~30s later (20261004-121716). keep_vram_pid is
-	 * still honored for pressure evictions via eviction_valuable;
-	 * use the selective idle-only sweep so an explicit evict does not
-	 * move the protected PID nor in-flight BOs.
-	 */
-	if (READ_ONCE(adev->keep_vram_pid) > 0)
-		r = amdgpu_ttm_evict_vram_for_keep_pid(adev);
-	else
-		r = amdgpu_ttm_evict_resources(adev, TTM_PL_VRAM);
-	if (r) {
-		dev_err(adev->dev, "amdgpu: evict_vram failed (%d)\n", r);
-		return r;
-	}
-
-	dev_info(adev->dev, "amdgpu: evicted unpinned VRAM to GTT\n");
-	return count;
-}
-
-static DEVICE_ATTR(evict_vram, 0644, amdgpu_evict_vram_show, amdgpu_evict_vram_store);
-
-static ssize_t amdgpu_keep_vram_pid_show(struct device *dev,
-					 struct device_attribute *attr,
-					 char *buf)
-{
-	struct drm_device *ddev = dev_get_drvdata(dev);
-	struct amdgpu_device *adev = drm_to_adev(ddev);
-
-	return sysfs_emit(buf, "%d\n", READ_ONCE(adev->keep_vram_pid));
-}
-
-static ssize_t amdgpu_keep_vram_pid_store(struct device *dev,
-					  struct device_attribute *attr,
-					  const char *buf, size_t count)
-{
-	struct drm_device *ddev = dev_get_drvdata(dev);
-	struct amdgpu_device *adev = drm_to_adev(ddev);
-	int pid, r;
-
-	r = kstrtoint(buf, 10, &pid);
-	if (r)
-		return r;
-
-	if (pid < 0)
-		return -EINVAL;
-
-	WRITE_ONCE(adev->keep_vram_pid, pid);
-	dev_info(adev->dev, "amdgpu: keep_vram_pid set to %d\n", pid);
-
-	/* Latch-only: protection applies to future pressure evictions via
-	 * amdgpu_ttm_bo_eviction_valuable() and to new VRAM allocations via
-	 * the evict_vram_enabled alloc guard. No immediate bulk evict here:
-	 * moving VRAM under executing gfx IBs caused gfxhub faults at 0x0
-	 * and CP stalls ~2-3s after store (20261004-003247/010820).
-	 * Use "echo 1 > evict_vram" for an explicit (idle-only) sweep.
-	 */
-
-	return count;
-}
-
-static DEVICE_ATTR(keep_vram_pid, 0644, amdgpu_keep_vram_pid_show, amdgpu_keep_vram_pid_store);
-
 static int amdgpu_device_attr_sysfs_init(struct amdgpu_device *adev)
 {
 	int ret = 0;
@@ -335,13 +246,6 @@ static int amdgpu_device_attr_sysfs_init(struct amdgpu_device *adev)
 	if (amdgpu_nbio_is_replay_cnt_supported(adev))
 		ret = sysfs_create_file(&adev->dev->kobj,
 					&dev_attr_pcie_replay_count.attr);
-
-	ret = sysfs_create_file(&adev->dev->kobj, &dev_attr_evict_vram.attr);
-	if (ret)
-		return ret;
-	ret = sysfs_create_file(&adev->dev->kobj, &dev_attr_keep_vram_pid.attr);
-	if (ret)
-		sysfs_remove_file(&adev->dev->kobj, &dev_attr_evict_vram.attr);
 
 	return ret;
 }
@@ -351,9 +255,6 @@ static void amdgpu_device_attr_sysfs_fini(struct amdgpu_device *adev)
 	if (amdgpu_nbio_is_replay_cnt_supported(adev))
 		sysfs_remove_file(&adev->dev->kobj,
 				  &dev_attr_pcie_replay_count.attr);
-
-	sysfs_remove_file(&adev->dev->kobj, &dev_attr_evict_vram.attr);
-	sysfs_remove_file(&adev->dev->kobj, &dev_attr_keep_vram_pid.attr);
 }
 
 static ssize_t amdgpu_sysfs_reg_state_get(struct file *f, struct kobject *kobj,
@@ -772,10 +673,6 @@ void amdgpu_device_detect_runtime_pm_mode(struct amdgpu_device *adev)
 					dev_info(adev->dev, "Using BACO for runtime pm\n");
 				}
 			}
-
-			if (adev->pm.rpm_mode == AMDGPU_RUNPM_BACO ||
-			    adev->pm.rpm_mode == AMDGPU_RUNPM_BAMACO)
-				pm_runtime_allow(adev->dev);
 		}
 		break;
 	case 0:
@@ -784,16 +681,6 @@ void amdgpu_device_detect_runtime_pm_mode(struct amdgpu_device *adev)
 	default:
 		break;
 	}
-
-	/*
-	 * BACO/BAMACO keep PCIe BIF active on the bus while the GPU core is
-	 * off ("Bus Active, Chip Off"); prevent the device or an upstream PCIe
-	 * root port (e.g. when bridge D3 is enabled by BIOS date) from
-	 * entering D3cold/D3 and cutting the link behind BACO.
-	 */
-	if (adev->pm.rpm_mode == AMDGPU_RUNPM_BACO ||
-	    adev->pm.rpm_mode == AMDGPU_RUNPM_BAMACO)
-		pci_d3cold_disable(adev->pdev);
 
 no_runtime_pm:
 	if (adev->pm.rpm_mode == AMDGPU_RUNPM_NONE)
@@ -1344,8 +1231,8 @@ bool amdgpu_device_need_post(struct amdgpu_device *adev)
 		return true;
 	}
 
-	/* bios scratch used on SI+ */
-	if (adev->asic_type >= CHIP_TAHITI)
+	/* bios scratch used on CIK+ */
+	if (adev->asic_type >= CHIP_BONAIRE)
 		return amdgpu_atombios_scratch_need_asic_init(adev);
 
 	/* check MEM_SIZE for older asics */
@@ -1512,8 +1399,6 @@ bool amdgpu_device_should_use_aspm(struct amdgpu_device *adev)
 		return false;
 	}
 	if (adev->flags & AMD_IS_APU)
-		return false;
-	if (adev->asic_type == CHIP_OLAND)
 		return false;
 	if (amdgpu_device_aspm_support_quirk(adev))
 		return false;
@@ -4254,7 +4139,7 @@ fence_driver_init:
 	if (amdgpu_moverate >= 0)
 		max_MBps = amdgpu_moverate;
 	else
-		max_MBps = (adev->asic_type == CHIP_OLAND) ? 256 : 8; /* Allow 256 MB/s on Oland, 8 MB/s elsewhere. */
+		max_MBps = 8; /* Allow 8 MB/s. */
 	/* Get a log2 for easy divisions. */
 	adev->mm_stats.log2_max_MBps = ilog2(max(1u, max_MBps));
 
@@ -4861,7 +4746,7 @@ exit:
 
 	amdgpu_ras_resume(adev);
 
-	if (notify_clients && !adev->in_runpm && adev->mode_info.num_crtc) {
+	if (adev->mode_info.num_crtc) {
 		/*
 		 * Most of the connector probing functions try to acquire runtime pm
 		 * refs to ensure that the GPU is powered on when connector polling is
@@ -5029,6 +4914,7 @@ bool amdgpu_device_should_recover_gpu(struct amdgpu_device *adev)
 		case CHIP_VERDE:
 		case CHIP_TAHITI:
 		case CHIP_PITCAIRN:
+		case CHIP_OLAND:
 		case CHIP_HAINAN:
 #endif
 #ifdef CONFIG_DRM_AMDGPU_CIK
@@ -6270,23 +6156,15 @@ bool amdgpu_device_is_peer_accessible(struct amdgpu_device *adev,
 int amdgpu_device_baco_enter(struct amdgpu_device *adev)
 {
 	struct amdgpu_ras *ras = amdgpu_ras_get_context(adev);
-	int ret;
 
-	if (!amdgpu_device_supports_baco(adev)) {
-		dev_info(adev->dev, "BACO enter: not supported (rpm_mode=%d)\n",
-			 adev->pm.rpm_mode);
+	if (!amdgpu_device_supports_baco(adev))
 		return -ENOTSUPP;
-	}
 
 	if (ras && adev->ras_enabled &&
 	    adev->nbio.funcs->enable_doorbell_interrupt)
 		adev->nbio.funcs->enable_doorbell_interrupt(adev, false);
 
-	ret = amdgpu_dpm_baco_enter(adev);
-	if (ret)
-		dev_err(adev->dev, "BACO enter failed: %d\n", ret);
-
-	return ret;
+	return amdgpu_dpm_baco_enter(adev);
 }
 
 int amdgpu_device_baco_exit(struct amdgpu_device *adev)

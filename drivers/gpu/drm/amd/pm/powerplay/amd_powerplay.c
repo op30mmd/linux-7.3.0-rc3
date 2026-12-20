@@ -123,19 +123,7 @@ static void pp_swctf_delayed_work_handler(struct work_struct *work)
 							     AMDGPU_PP_SENSOR_EDGE_TEMP,
 							     &gpu_temperature,
 							     &size);
-		/*
-		 * Both the sensor reading and the threshold are in
-		 * millidegrees Celsius (sw_ctf_threshold is taken from the
-		 * thermal range, which is in millidegrees too). Dividing the
-		 * reading by 1000 compared degrees against millidegrees, so
-		 * the test was always true and the shutdown never ran.
-		 *
-		 * A reading of 255 C is the out of range sentinel, not a
-		 * temperature: a glitching sensor must not power the machine
-		 * off.
-		 */
-		if (!ret && (gpu_temperature >= 255000 ||
-			     gpu_temperature < range->sw_ctf_threshold))
+		if (!ret && gpu_temperature / 1000 < range->sw_ctf_threshold)
 			return;
 	}
 
@@ -150,16 +138,13 @@ static int pp_sw_init(struct amdgpu_ip_block *ip_block)
 	struct pp_hwmgr *hwmgr = adev->powerplay.pp_handle;
 	int ret = 0;
 
-	/* The work has to be ready before the backends register their
-	 * interrupt handlers: a thermal interrupt can arrive as soon as
-	 * they are registered and the handler arms this work.
-	 */
-	INIT_DELAYED_WORK(&hwmgr->swctf_delayed_work,
-			  pp_swctf_delayed_work_handler);
-
 	ret = hwmgr_sw_init(hwmgr);
 
 	pr_debug("powerplay sw init %s\n", ret ? "failed" : "successfully");
+
+	if (!ret)
+		INIT_DELAYED_WORK(&hwmgr->swctf_delayed_work,
+				  pp_swctf_delayed_work_handler);
 
 	return ret;
 }
@@ -261,23 +246,6 @@ static bool pp_is_idle(struct amdgpu_ip_block *ip_block)
 	return false;
 }
 
-static void pp_dump_ip_state(struct amdgpu_ip_block *ip_block)
-{
-	struct pp_hwmgr *hwmgr = ip_block->adev->powerplay.pp_handle;
-
-	if (hwmgr && hwmgr->hwmgr_func && hwmgr->hwmgr_func->dump_state)
-		hwmgr->hwmgr_func->dump_state(hwmgr);
-}
-
-static void pp_print_ip_state(struct amdgpu_ip_block *ip_block,
-			      struct drm_printer *p)
-{
-	struct pp_hwmgr *hwmgr = ip_block->adev->powerplay.pp_handle;
-
-	if (hwmgr && hwmgr->hwmgr_func && hwmgr->hwmgr_func->print_state)
-		hwmgr->hwmgr_func->print_state(hwmgr, p);
-}
-
 static int pp_set_powergating_state(struct amdgpu_ip_block *ip_block,
 				    enum amd_powergating_state state)
 {
@@ -321,8 +289,6 @@ static const struct amd_ip_funcs pp_ip_funcs = {
 	.is_idle = pp_is_idle,
 	.set_clockgating_state = pp_set_clockgating_state,
 	.set_powergating_state = pp_set_powergating_state,
-	.dump_ip_state = pp_dump_ip_state,
-	.print_ip_state = pp_print_ip_state,
 };
 
 const struct amdgpu_ip_block_version pp_smu_ip_block =
@@ -976,7 +942,6 @@ static int pp_set_power_limit(void *handle, uint32_t limit_type, uint32_t limit)
 {
 	struct pp_hwmgr *hwmgr = handle;
 	uint32_t max_power_limit;
-	int ret;
 
 	if (!hwmgr || !hwmgr->pm_en)
 		return -EINVAL;
@@ -991,16 +956,14 @@ static int pp_set_power_limit(void *handle, uint32_t limit_type, uint32_t limit)
 
 	max_power_limit = hwmgr->default_power_limit;
 	if (hwmgr->od_enabled) {
-		max_power_limit = DIV_ROUND_CLOSEST(max_power_limit *
-			(100 + hwmgr->platform_descriptor.TDPODLimit), 100);
+		max_power_limit *= (100 + hwmgr->platform_descriptor.TDPODLimit);
+		max_power_limit /= 100;
 	}
 
 	if (limit > max_power_limit)
 		return -EINVAL;
 
-	ret = hwmgr->hwmgr_func->set_power_limit(hwmgr, limit);
-	if (ret)
-		return ret;
+	hwmgr->hwmgr_func->set_power_limit(hwmgr, limit);
 	hwmgr->power_limit = limit;
 	return 0;
 }
@@ -1015,16 +978,7 @@ static int pp_get_power_limit(void *handle, uint32_t *limit,
 	if (!hwmgr || !hwmgr->pm_en || !limit)
 		return -EINVAL;
 
-	/* SI SMC6 has a single TDP limit; expose it under both SUSTAINED
-	 * (power1_*) and FAST (power2_*) so Oland power2_* hwmon wires to
-	 * the real limit instead of staying hidden. Newer ASICs keep
-	 * FAST gated to their own backends.
-	 */
-	if (power_type == PP_PWR_TYPE_FAST &&
-	    hwmgr->chip_family != AMDGPU_FAMILY_SI)
-		return -EOPNOTSUPP;
-	if (power_type != PP_PWR_TYPE_SUSTAINED &&
-	    power_type != PP_PWR_TYPE_FAST)
+	if (power_type != PP_PWR_TYPE_SUSTAINED)
 		return -EOPNOTSUPP;
 
 	switch (pp_limit_level) {
@@ -1037,13 +991,12 @@ static int pp_get_power_limit(void *handle, uint32_t *limit,
 		case PP_PWR_LIMIT_MAX:
 			*limit = hwmgr->default_power_limit;
 			if (hwmgr->od_enabled) {
-				*limit = DIV_ROUND_CLOSEST(*limit *
-					(100 + hwmgr->platform_descriptor.TDPODLimit), 100);
+				*limit *= (100 + hwmgr->platform_descriptor.TDPODLimit);
+				*limit /= 100;
 			}
 			break;
 		case PP_PWR_LIMIT_MIN:
-			*limit = (hwmgr->chip_id == CHIP_OLAND) ?
-				hwmgr->default_power_limit : 0;
+			*limit = 0;
 			break;
 		default:
 			ret = -EOPNOTSUPP;
@@ -1562,11 +1515,6 @@ static void pp_pm_compute_clocks(void *handle)
 {
 	struct pp_hwmgr *hwmgr = handle;
 	struct amdgpu_device *adev = hwmgr->adev;
-	struct amdgpu_ip_block *smc_block =
-		amdgpu_device_ip_get_ip_block(adev, AMD_IP_BLOCK_TYPE_SMC);
-
-	if (smc_block && !smc_block->status.hw)
-		return;
 
 	if (!adev->dc_enabled) {
 		amdgpu_dpm_get_display_cfg(adev);
@@ -1588,37 +1536,6 @@ static void pp_dpm_notify_ac_dc(void *handle)
 
 	if (hwmgr->hwmgr_func->notify_ac_dc)
 		hwmgr->hwmgr_func->notify_ac_dc(hwmgr);
-}
-
-/* legacy si_dpm_print_power_state(): dump one power state. The SI
- * backend passes a struct pp_power_state, the legacy backends an
- * amdgpu_ps, so the state is handed over as an opaque pointer and the
- * backend knows how to read it.
- */
-static void pp_dpm_print_power_state(void *handle, void *ps)
-{
-	struct pp_hwmgr *hwmgr = handle;
-
-	if (!hwmgr || !hwmgr->pm_en)
-		return;
-
-	if (hwmgr->hwmgr_func->print_power_state)
-		hwmgr->hwmgr_func->print_power_state(hwmgr, ps);
-}
-
-/* legacy si_dpm_debugfs_print_current_performance_level(): the level
- * the GPU runs on right now, for the amdgpu_debugfs_pm_info file.
- */
-static void pp_dpm_debugfs_print_current_performance_level(void *handle,
-							struct seq_file *m)
-{
-	struct pp_hwmgr *hwmgr = handle;
-
-	if (!hwmgr || !hwmgr->pm_en)
-		return;
-
-	if (hwmgr->hwmgr_func->debugfs_print_current_performance_level)
-		hwmgr->hwmgr_func->debugfs_print_current_performance_level(hwmgr, m);
 }
 
 static const struct amd_pm_funcs pp_dpm_funcs = {
@@ -1686,7 +1603,4 @@ static const struct amd_pm_funcs pp_dpm_funcs = {
 	.get_smu_prv_buf_details = pp_get_prv_buffer_details,
 	.pm_compute_clocks = pp_pm_compute_clocks,
 	.notify_ac_dc = pp_dpm_notify_ac_dc,
-	.print_power_state = pp_dpm_print_power_state,
-	.debugfs_print_current_performance_level =
-		pp_dpm_debugfs_print_current_performance_level,
 };

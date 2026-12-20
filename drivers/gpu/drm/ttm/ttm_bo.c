@@ -747,7 +747,7 @@ s64 ttm_bo_evict_cgroup(struct ttm_device *bdev,
 {
 	struct ttm_bo_evict_walk evict_walk = {
 		.walk = {
-			.process_bo = ttm_bo_evict_cb,
+			.ops = &ttm_evict_walk_ops,
 			.arg = { .ctx = ctx },
 		},
 		.alloc_state = &(struct ttm_bo_alloc_state) {
@@ -1360,8 +1360,8 @@ s64 ttm_bo_swapout(struct ttm_buffer_object *bo, struct ttm_operation_ctx *ctx,
 		bdev->funcs->swap_notify(bo);
 
 	if (ttm_tt_is_populated(tt)) {
-		ret = ttm_tt_swapout(bdev, tt, gfp_flags);
-		if (ret > 0) {
+		ret = ttm_tt_swapout(bdev, tt, swapout_walk->gfp_flags);
+		if (!ret) {
 			spin_lock(&bdev->lru_lock);
 			ttm_resource_del_bulk_move_unevictable(bo->resource, bo);
 			ttm_resource_move_to_lru_tail(bo->resource);

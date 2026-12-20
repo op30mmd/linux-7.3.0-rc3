@@ -2236,12 +2236,7 @@ static int si_calculate_adjusted_tdp_limits(struct amdgpu_device *adev,
 	max_tdp_limit = ((100 + 100) * adev->pm.dpm.tdp_limit) / 100;
 
 	if (adjust_polarity) {
-		/* Round to nearest so the programmed SMC limit matches the
-		 * requested gain (floor division would systematically
-		 * under-deliver by up to ~1W).
-		 */
-		*tdp_limit = DIV_ROUND_CLOSEST((100 + tdp_adjustment) *
-					       adev->pm.dpm.tdp_limit, 100);
+		*tdp_limit = ((100 + tdp_adjustment) * adev->pm.dpm.tdp_limit) / 100;
 		*near_tdp_limit = adev->pm.dpm.near_tdp_limit_adjusted + (*tdp_limit - adev->pm.dpm.tdp_limit);
 	} else {
 		*tdp_limit = ((100 - tdp_adjustment) * adev->pm.dpm.tdp_limit) / 100;
@@ -2279,7 +2274,7 @@ static int si_populate_smc_tdp_limits(struct amdgpu_device *adev,
 			return -EINVAL;
 
 		ret = si_calculate_adjusted_tdp_limits(adev,
-						       adev->asic_type == CHIP_OLAND,
+						       false, /* ??? */
 						       adev->pm.dpm.tdp_adjustment,
 						       &tdp_limit,
 						       &near_tdp_limit);
@@ -2287,14 +2282,9 @@ static int si_populate_smc_tdp_limits(struct amdgpu_device *adev,
 			return ret;
 
 		if (adev->pdev->device == 0x6611 && adev->pdev->revision == 0x87) {
-			/* Workaround buggy powertune on Radeon 430 and 520:
-			 * scale the 32W/28W (+20% OD) SMC ceiling proportionally
-			 * with tdp_adjustment without altering adev->pm.dpm.tdp_limit.
-			 */
-			tdp_limit = DIV_ROUND_CLOSEST(32 * (100 + adev->pm.dpm.tdp_adjustment),
-						      100 + SI_OLAND_OD_TDP_MAX);
-			near_tdp_limit = DIV_ROUND_CLOSEST(28 * (100 + adev->pm.dpm.tdp_adjustment),
-							   100 + SI_OLAND_OD_TDP_MAX);
+			/* Workaround buggy powertune on Radeon 430 and 520. */
+			tdp_limit = 32;
+			near_tdp_limit = 28;
 		}
 
 		smc_table->dpm2Params.TDPLimit =
@@ -2509,7 +2499,7 @@ static int si_populate_sq_ramping_values(struct amdgpu_device *adev,
 		return -EINVAL;
 
 	if (adev->pm.dpm.sq_ramping_threshold == 0)
-		enable_sq_ramping = false;
+		return -EINVAL;
 
 	if (SISLANDS_DPM2_SQ_RAMP_MAX_POWER > (SQ_POWER_THROTTLE__MAX_POWER_MASK >> SQ_POWER_THROTTLE__MAX_POWER__SHIFT))
 		enable_sq_ramping = false;
@@ -3700,85 +3690,6 @@ static void si_apply_state_adjust_rules(struct amdgpu_device *adev,
 					      &ps->performance_levels[i].vddci);
 	}
 
-	/* Oland OverDrive: allow top performance level to exceed stock
-	 * limits up to SI_OLAND_OD_SCLK_MAX / SI_OLAND_OD_MCLK_MAX.
-	 * od_sclk/od_mclk are in 10 kHz units, 0 = disabled.
-	 *
-	 * OD levels intentionally exceed the stock voltage-mapped and
-	 * board maxima above, matching Windows (ADL OD caps come from
-	 * the same VBIOS PPTable). Requested clocks are never reduced
-	 * here. Voltage is still raised to match via the dependency
-	 * rules below. MCLK OD with an active display does not switch:
-	 * every level is pinned to the OD MCLK instead, mirroring the
-	 * disable_mclk_switching handling above - a mid-frame memory
-	 * clock switch is what hangs the gfx ring, not the clock itself.
-	 */
-	if (adev->asic_type == CHIP_OLAND && ps->performance_level_count) {
-		struct si_power_info *si_pi = si_get_pi(adev);
-		int top = ps->performance_level_count - 1;
-
-		if (si_pi->od_sclk) {
-			u32 od_sclk = min(si_pi->od_sclk, (u32)SI_OLAND_OD_SCLK_MAX);
-
-			ps->performance_levels[top].sclk = od_sclk;
-			ps->performance_levels[top].vddc = max_limits->vddc;
-			btc_apply_voltage_dependency_rules(
-				&adev->pm.dpm.dyn_state.vddc_dependency_on_sclk,
-				od_sclk, max_limits->vddc,
-				&ps->performance_levels[top].vddc);
-		}
-		if (si_pi->od_mclk) {
-			u32 od_mclk = min(si_pi->od_mclk, (u32)SI_OLAND_OD_MCLK_MAX);
-
-			if (disable_mclk_switching) {
-				for (i = 0; i < ps->performance_level_count; i++) {
-					ps->performance_levels[i].mclk = od_mclk;
-					ps->performance_levels[i].vddci = max_limits->vddci;
-					btc_apply_voltage_dependency_rules(
-						&adev->pm.dpm.dyn_state.vddci_dependency_on_mclk,
-						od_mclk, max_limits->vddci,
-						&ps->performance_levels[i].vddci);
-					btc_apply_voltage_dependency_rules(
-						&adev->pm.dpm.dyn_state.vddc_dependency_on_mclk,
-						od_mclk, max_limits->vddc,
-						&ps->performance_levels[i].vddc);
-				}
-			} else {
-				ps->performance_levels[top].mclk = od_mclk;
-				ps->performance_levels[top].vddci = max_limits->vddci;
-				btc_apply_voltage_dependency_rules(
-					&adev->pm.dpm.dyn_state.vddci_dependency_on_mclk,
-					od_mclk, max_limits->vddci,
-					&ps->performance_levels[top].vddci);
-				btc_apply_voltage_dependency_rules(
-					&adev->pm.dpm.dyn_state.vddc_dependency_on_mclk,
-					od_mclk, max_limits->vddc,
-					&ps->performance_levels[top].vddc);
-			}
-		}
-	}
-
-	if (disable_sclk_switching || disable_mclk_switching) {
-		u32 max_sclk = 0, max_mclk = 0, max_vddc = 0, max_vddci = 0;
-
-		for (i = 0; i < ps->performance_level_count; i++) {
-			max_sclk = max(max_sclk, ps->performance_levels[i].sclk);
-			max_mclk = max(max_mclk, ps->performance_levels[i].mclk);
-			max_vddc = max_t(u32, max_vddc, ps->performance_levels[i].vddc);
-			max_vddci = max_t(u32, max_vddci, ps->performance_levels[i].vddci);
-		}
-		for (i = 0; i < ps->performance_level_count; i++) {
-			if (disable_sclk_switching) {
-				ps->performance_levels[i].sclk = max_sclk;
-				ps->performance_levels[i].vddc = max_vddc;
-			}
-			if (disable_mclk_switching) {
-				ps->performance_levels[i].mclk = max_mclk;
-				ps->performance_levels[i].vddci = max_vddci;
-			}
-		}
-	}
-
 	ps->dc_compatible = true;
 	for (i = 0; i < ps->performance_level_count; i++) {
 		if (ps->performance_levels[i].vddc > adev->pm.dpm.dyn_state.max_clock_voltage_on_dc.vddc)
@@ -4901,7 +4812,6 @@ static int si_populate_memory_timing_parameters(struct amdgpu_device *adev,
 						struct rv7xx_pl *pl,
 						SMC_SIslands_MCArbDramTimingRegisterSet *arb_regs)
 {
-	u32 orig_dram_timing, orig_dram_timing2, orig_burst_time;
 	u32 dram_timing;
 	u32 dram_timing2;
 	u32 burst_time;
@@ -4910,14 +4820,10 @@ static int si_populate_memory_timing_parameters(struct amdgpu_device *adev,
 	arb_regs->mc_arb_rfsh_rate =
 		(u8)si_calculate_memory_refresh_rate(adev, pl->sclk);
 
-	orig_dram_timing  = RREG32(MC_ARB_DRAM_TIMING);
-	orig_dram_timing2 = RREG32(MC_ARB_DRAM_TIMING2);
-	orig_burst_time   = RREG32(MC_ARB_BURST_TIME);
-
 	ret = amdgpu_atombios_set_engine_dram_timings(adev, pl->sclk,
 						      pl->mclk);
 	if (ret)
-		goto restore;
+		return ret;
 
 	dram_timing  = RREG32(MC_ARB_DRAM_TIMING);
 	dram_timing2 = RREG32(MC_ARB_DRAM_TIMING2);
@@ -4927,12 +4833,7 @@ static int si_populate_memory_timing_parameters(struct amdgpu_device *adev,
 	arb_regs->mc_arb_dram_timing2 = cpu_to_be32(dram_timing2);
 	arb_regs->mc_arb_burst_time = (u8)burst_time;
 
-restore:
-	WREG32(MC_ARB_DRAM_TIMING, orig_dram_timing);
-	WREG32(MC_ARB_DRAM_TIMING2, orig_dram_timing2);
-	WREG32(MC_ARB_BURST_TIME, orig_burst_time);
-
-	return ret;
+	return 0;
 }
 
 static int si_do_program_memory_timing_parameters(struct amdgpu_device *adev,
@@ -4942,26 +4843,12 @@ static int si_do_program_memory_timing_parameters(struct amdgpu_device *adev,
 	struct si_power_info *si_pi = si_get_pi(adev);
 	struct  si_ps *state = si_get_ps(amdgpu_state);
 	SMC_SIslands_MCArbDramTimingRegisterSet arb_regs = { 0 };
-	int i, j, ret = 0;
+	int i, ret = 0;
 
 	for (i = 0; i < state->performance_level_count; i++) {
-		struct rv7xx_pl pl = state->performance_levels[i];
-		u32 min_sclk = pl.sclk, max_sclk = pl.sclk;
-
-		for (j = 0; j < state->performance_level_count; j++) {
-			if (state->performance_levels[j].mclk != pl.mclk)
-				continue;
-			min_sclk = min(min_sclk, state->performance_levels[j].sclk);
-			max_sclk = max(max_sclk, state->performance_levels[j].sclk);
-		}
-
-		pl.sclk = max_sclk;
-		ret = si_populate_memory_timing_parameters(adev, &pl, &arb_regs);
+		ret = si_populate_memory_timing_parameters(adev, &state->performance_levels[i], &arb_regs);
 		if (ret)
 			break;
-		arb_regs.mc_arb_rfsh_rate =
-			(u8)si_calculate_memory_refresh_rate(adev, min_sclk);
-
 		ret = amdgpu_si_copy_bytes_to_smc(adev,
 						  si_pi->arb_table_start +
 						  offsetof(SMC_SIslands_MCArbDramTimingRegisters, data) +
@@ -6125,7 +6012,7 @@ static void si_set_valid_flag(struct si_mc_reg_table *table)
 	for (i = 0; i < table->last; i++) {
 		for (j = 1; j < table->num_entries; j++) {
 			if (table->mc_reg_table_entry[j-1].mc_data[i] != table->mc_reg_table_entry[j].mc_data[i]) {
-				table->valid_flag |= 1U << i;
+				table->valid_flag |= 1 << i;
 				break;
 			}
 		}
@@ -6227,7 +6114,7 @@ static void si_populate_mc_reg_addresses(struct amdgpu_device *adev,
 	u32 i, j;
 
 	for (i = 0, j = 0; j < si_pi->mc_reg_table.last; j++) {
-		if (si_pi->mc_reg_table.valid_flag & (1U << j)) {
+		if (si_pi->mc_reg_table.valid_flag & (1 << j)) {
 			if (i >= SMC_SISLANDS_MC_REGISTER_ARRAY_SIZE)
 				break;
 			mc_reg_table->address[i].s0 =
@@ -6247,7 +6134,7 @@ static void si_convert_mc_registers(const struct si_mc_reg_entry *entry,
 	u32 i, j;
 
 	for(i = 0, j = 0; j < num_entries; j++) {
-		if (valid_flag & (1U << j)) {
+		if (valid_flag & (1 << j)) {
 			data->value[i] = cpu_to_be32(entry->mc_data[j]);
 			i++;
 		}
@@ -6653,7 +6540,6 @@ static int si_thermal_setup_fan_table(struct amdgpu_device *adev)
 	struct si_power_info *si_pi = si_get_pi(adev);
 	PP_SIslands_FanTable fan_table = { FDO_MODE_HARDWARE };
 	u32 duty100;
-	u32 t_min, t_med, t_high, pwm_min, pwm_med, pwm_high;
 	u32 t_diff1, t_diff2, pwm_diff1, pwm_diff2;
 	u16 fdo_min, slope1, slope2;
 	u32 reference_clock, tmp;
@@ -6672,46 +6558,22 @@ static int si_thermal_setup_fan_table(struct amdgpu_device *adev)
 		return 0;
 	}
 
-	/* The VBIOS curve, in 0.01 C and 0.01 percent units. The slopes
-	 * below divide by the temperature differences, so equal (or
-	 * inverted) breakpoints divide by zero: fall back to a sane curve
-	 * instead of failing. This runs with the SMC halted, so bailing out
-	 * here used to leave the SMC halted for good.
-	 */
-	t_min = adev->pm.dpm.fan.t_min;
-	t_med = adev->pm.dpm.fan.t_med;
-	t_high = adev->pm.dpm.fan.t_high;
-	pwm_min = adev->pm.dpm.fan.pwm_min;
-	pwm_med = adev->pm.dpm.fan.pwm_med;
-	pwm_high = adev->pm.dpm.fan.pwm_high;
-
-	if (t_min == 0 || t_med <= t_min || t_high <= t_med ||
-	    pwm_min > pwm_med || pwm_med > pwm_high || pwm_high > 10000) {
-		DRM_WARN("invalid VBIOS fan curve, using the default one\n");
-		t_min = 3500;
-		t_med = 5000;
-		t_high = 6500;
-		pwm_min = 2000;
-		pwm_med = 5000;
-		pwm_high = 10000;
-	}
-
-	tmp64 = (u64)pwm_min * duty100;
+	tmp64 = (u64)adev->pm.dpm.fan.pwm_min * duty100;
 	do_div(tmp64, 10000);
 	fdo_min = (u16)tmp64;
 
-	t_diff1 = t_med - t_min;
-	t_diff2 = t_high - t_med;
+	t_diff1 = adev->pm.dpm.fan.t_med - adev->pm.dpm.fan.t_min;
+	t_diff2 = adev->pm.dpm.fan.t_high - adev->pm.dpm.fan.t_med;
 
-	pwm_diff1 = pwm_med - pwm_min;
-	pwm_diff2 = pwm_high - pwm_med;
+	pwm_diff1 = adev->pm.dpm.fan.pwm_med - adev->pm.dpm.fan.pwm_min;
+	pwm_diff2 = adev->pm.dpm.fan.pwm_high - adev->pm.dpm.fan.pwm_med;
 
 	slope1 = (u16)((50 + ((16 * duty100 * pwm_diff1) / t_diff1)) / 100);
 	slope2 = (u16)((50 + ((16 * duty100 * pwm_diff2) / t_diff2)) / 100);
 
-	fan_table.temp_min = cpu_to_be16((50 + t_min) / 100);
-	fan_table.temp_med = cpu_to_be16((50 + t_med) / 100);
-	fan_table.temp_max = cpu_to_be16((50 + max_t(u32, adev->pm.dpm.fan.t_max, t_high)) / 100);
+	fan_table.temp_min = cpu_to_be16((50 + adev->pm.dpm.fan.t_min) / 100);
+	fan_table.temp_med = cpu_to_be16((50 + adev->pm.dpm.fan.t_med) / 100);
+	fan_table.temp_max = cpu_to_be16((50 + adev->pm.dpm.fan.t_max) / 100);
 	fan_table.slope1 = cpu_to_be16(slope1);
 	fan_table.slope2 = cpu_to_be16(slope2);
 	fan_table.fdo_min = cpu_to_be16(fdo_min);
@@ -6831,12 +6693,6 @@ static int si_dpm_set_fan_speed_pwm(void *handle,
 	return 0;
 }
 
-/* The hwmon pwm1_enable ABI (AMD_FAN_CTRL_NONE/MANUAL/AUTO) and the
- * CG_FDO_CTRL2.FDO_PWM_MODE encoding (FDO_PWM_MODE_*) are different
- * things. Treating every non-zero mode as "manual" made
- * AMD_FAN_CTRL_AUTO stop the SMC fan control and program an invalid FDO
- * mode, freezing the fan instead of handing it back to the curve.
- */
 static int si_dpm_set_fan_control_mode(void *handle, u32 mode)
 {
 	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
@@ -6844,27 +6700,17 @@ static int si_dpm_set_fan_control_mode(void *handle, u32 mode)
 	if (mode == U32_MAX)
 		return -EINVAL;
 
-	switch (mode) {
-	case AMD_FAN_CTRL_NONE:
-		/* no fan speed control: stop driving the fan */
+	if (mode) {
+		/* stop auto-manage */
 		if (adev->pm.dpm.fan.ucode_fan_control)
 			si_fan_ctrl_stop_smc_fan_control(adev);
-		break;
-	case AMD_FAN_CTRL_MANUAL:
-		/* manual: the driver programs the duty, so the SMC must not */
-		if (adev->pm.dpm.fan.ucode_fan_control)
-			si_fan_ctrl_stop_smc_fan_control(adev);
-		si_fan_ctrl_set_static_mode(adev, FDO_PWM_MODE_STATIC);
-		break;
-	case AMD_FAN_CTRL_AUTO:
-		/* automatic: hand the fan back to the SMC, or to the VBIOS
-		 * default curve when the SMC does not do fan control
-		 */
+		si_fan_ctrl_set_static_mode(adev, mode);
+	} else {
+		/* restart auto-manage */
 		if (adev->pm.dpm.fan.ucode_fan_control)
 			si_thermal_start_smc_fan_control(adev);
 		else
 			si_fan_ctrl_set_default_mode(adev);
-		break;
 	}
 
 	return 0;
@@ -6879,27 +6725,16 @@ static int si_dpm_get_fan_control_mode(void *handle, u32 *fan_mode)
 	if (!fan_mode)
 		return -EINVAL;
 
-	if (si_pi->fan_is_controlled_by_smc) {
-		*fan_mode = AMD_FAN_CTRL_AUTO;
+	if (si_pi->fan_is_controlled_by_smc)
 		return 0;
-	}
 
 	tmp = RREG32(mmCG_FDO_CTRL2) & CG_FDO_CTRL2__FDO_PWM_MODE_MASK;
-	tmp >>= CG_FDO_CTRL2__FDO_PWM_MODE__SHIFT;
-
-	switch (tmp) {
-	case FDO_PWM_MODE_STATIC:
-	case FDO_PWM_MODE_STATIC_RPM:
-		*fan_mode = AMD_FAN_CTRL_MANUAL;
-		break;
-	default:
-		*fan_mode = AMD_FAN_CTRL_AUTO;
-		break;
-	}
+	*fan_mode = (tmp >> CG_FDO_CTRL2__FDO_PWM_MODE__SHIFT);
 
 	return 0;
 }
 
+#if 0
 static int si_fan_ctrl_get_fan_speed_rpm(struct amdgpu_device *adev,
 					 u32 *speed)
 {
@@ -6916,7 +6751,7 @@ static int si_fan_ctrl_get_fan_speed_rpm(struct amdgpu_device *adev,
 	if (tach_period == 0)
 		return -ENOENT;
 
-	*speed = (u32)div64_u64(60ULL * xclk * 10000ULL, tach_period);
+	*speed = 60 * xclk * 10000 / tach_period;
 
 	return 0;
 }
@@ -6934,14 +6769,13 @@ static int si_fan_ctrl_set_fan_speed_rpm(struct amdgpu_device *adev,
 		return -ENOENT;
 
 	if ((speed < adev->pm.fan_min_rpm) ||
-	    (speed > adev->pm.fan_max_rpm) ||
-	    speed == 0)
+	    (speed > adev->pm.fan_max_rpm))
 		return -EINVAL;
 
 	if (adev->pm.dpm.fan.ucode_fan_control)
 		si_fan_ctrl_stop_smc_fan_control(adev);
 
-	tach_period = (u32)div64_u64(60ULL * xclk * 10000ULL, 8ULL * speed);
+	tach_period = 60 * xclk * 10000 / (8 * speed);
 	tmp = RREG32(mmCG_TACH_CTRL) & ~CG_TACH_CTRL__TARGET_PERIOD_MASK;
 	tmp |= tach_period << CG_TACH_CTRL__TARGET_PERIOD__SHIFT;
 	WREG32(mmCG_TACH_CTRL, tmp);
@@ -6950,29 +6784,7 @@ static int si_fan_ctrl_set_fan_speed_rpm(struct amdgpu_device *adev,
 
 	return 0;
 }
-
-static int si_dpm_get_fan_speed_rpm(void *handle, u32 *speed)
-{
-	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
-
-	if (!speed)
-		return -EINVAL;
-	/* Tachometer readout is only validated on Oland; keep the
-	 * historical -EOPNOTSUPP behavior on other SI ASICs.
-	 */
-	if (adev->asic_type != CHIP_OLAND)
-		return -EOPNOTSUPP;
-	return si_fan_ctrl_get_fan_speed_rpm(adev, speed);
-}
-
-static int si_dpm_set_fan_speed_rpm(void *handle, u32 speed)
-{
-	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
-
-	if (adev->asic_type != CHIP_OLAND)
-		return -EOPNOTSUPP;
-	return si_fan_ctrl_set_fan_speed_rpm(adev, speed);
-}
+#endif
 
 static void si_fan_ctrl_set_default_mode(struct amdgpu_device *adev)
 {
@@ -7030,19 +6842,12 @@ static int si_thermal_start_thermal_controller(struct amdgpu_device *adev)
 		if (ret)
 			return ret;
 		ret = si_thermal_setup_fan_table(adev);
-		if (ret) {
-			/* the SMC must not stay halted: resume it and fall
-			 * back to the VBIOS/hardware fan curve
-			 */
-			si_resume_smc(adev);
-			adev->pm.dpm.fan.ucode_fan_control = false;
-			return 0;
-		}
+		if (ret)
+			return ret;
 		ret = si_resume_smc(adev);
 		if (ret)
 			return ret;
-		if (adev->pm.dpm.fan.ucode_fan_control)
-			si_thermal_start_smc_fan_control(adev);
+		si_thermal_start_smc_fan_control(adev);
 	}
 
 	return 0;
@@ -7647,10 +7452,11 @@ static int si_dpm_init(struct amdgpu_device *adev)
 
 	rv770_get_max_vddc(adev);
 	si_get_leakage_vddc(adev);
+	si_patch_dependency_tables_based_on_leakage(adev);
 
 	pi->acpi_vddc = 0;
 	eg_pi->acpi_vddci = 0;
-	pi->min_vddc_in_table = 0xffff;
+	pi->min_vddc_in_table = 0;
 	pi->max_vddc_in_table = 0;
 
 	ret = amdgpu_get_platform_caps(adev);
@@ -7661,23 +7467,9 @@ static int si_dpm_init(struct amdgpu_device *adev)
 	if (ret)
 		return ret;
 
-	si_patch_dependency_tables_based_on_leakage(adev);
-
 	ret = si_parse_power_table(adev);
 	if (ret)
 		return ret;
-
-	/* Oland OverDrive: guarantee +20% TDP headroom even if the
-	 * BIOS PowerPlay table reports a smaller (or zero) OD limit.
-	 */
-	if (adev->asic_type == CHIP_OLAND) {
-		if (adev->pm.dpm.tdp_od_limit < SI_OLAND_OD_TDP_MAX) {
-			adev->pm.dpm.tdp_od_limit = SI_OLAND_OD_TDP_MAX;
-			adev->pm.dpm.power_control = true;
-		}
-		si_pi->od_sclk = 0;
-		si_pi->od_mclk = 0;
-	}
 
 	adev->pm.dpm.dyn_state.vddc_dependency_on_dispclk.entries =
 		kzalloc_objs(struct amdgpu_clock_voltage_dependency_entry, 4);
@@ -7701,7 +7493,7 @@ static int si_dpm_init(struct amdgpu_device *adev)
 
 	ret = amdgpu_atombios_get_clock_dividers(adev, COMPUTE_ENGINE_PLL_PARAM,
 					     0, false, &dividers);
-	if (!ret)
+	if (ret)
 		pi->ref_div = dividers.ref_div + 1;
 	else
 		pi->ref_div = R600_REFERENCEDIVIDER_DFLT;
@@ -7805,94 +7597,6 @@ static void si_dpm_fini(struct amdgpu_device *adev)
 	amdgpu_free_extended_power_table(adev);
 }
 
-bool si_oland_is_overdrive_supported(struct amdgpu_device *adev)
-{
-	return adev->asic_type == CHIP_OLAND;
-}
-
-int si_oland_get_sclk_od(struct amdgpu_device *adev)
-{
-	struct si_power_info *si_pi = si_get_pi(adev);
-
-	if (!si_oland_is_overdrive_supported(adev))
-		return -EOPNOTSUPP;
-	return (si_pi->od_sclk / 100);
-}
-
-int si_oland_set_sclk_od(struct amdgpu_device *adev, u32 value)
-{
-	struct si_power_info *si_pi = si_get_pi(adev);
-	u32 min_sclk = adev->pm.dpm.dyn_state.max_clock_voltage_on_ac.sclk ?
-		adev->pm.dpm.dyn_state.max_clock_voltage_on_ac.sclk :
-		adev->clock.default_sclk;
-	u32 od_clk;
-
-	if (!si_oland_is_overdrive_supported(adev))
-		return -EOPNOTSUPP;
-	if (value == 0) {
-		si_pi->od_sclk = 0;
-		return 0;
-	}
-	if (value > SI_OLAND_OD_SCLK_MAX / 100)
-		return -EINVAL;
-	od_clk = value * 100;
-	if (od_clk < min_sclk || od_clk > SI_OLAND_OD_SCLK_MAX)
-		return -EINVAL;
-	si_pi->od_sclk = od_clk;
-	return 0;
-}
-
-int si_oland_get_mclk_od(struct amdgpu_device *adev)
-{
-	struct si_power_info *si_pi = si_get_pi(adev);
-
-	if (!si_oland_is_overdrive_supported(adev))
-		return -EOPNOTSUPP;
-	return (si_pi->od_mclk / 100);
-}
-
-int si_oland_set_mclk_od(struct amdgpu_device *adev, u32 value)
-{
-	struct si_power_info *si_pi = si_get_pi(adev);
-	u32 min_mclk = adev->pm.dpm.dyn_state.max_clock_voltage_on_ac.mclk ?
-		adev->pm.dpm.dyn_state.max_clock_voltage_on_ac.mclk :
-		adev->clock.default_mclk;
-	u32 od_clk;
-
-	if (!si_oland_is_overdrive_supported(adev))
-		return -EOPNOTSUPP;
-	if (value == 0) {
-		si_pi->od_mclk = 0;
-		return 0;
-	}
-	if (value > SI_OLAND_OD_MCLK_MAX / 100)
-		return -EINVAL;
-	od_clk = value * 100;
-	if (od_clk < min_mclk || od_clk > SI_OLAND_OD_MCLK_MAX)
-		return -EINVAL;
-	si_pi->od_mclk = od_clk;
-	return 0;
-}
-
-int si_oland_get_tdp_od(struct amdgpu_device *adev)
-{
-	if (!si_oland_is_overdrive_supported(adev))
-		return -EOPNOTSUPP;
-	return (int)adev->pm.dpm.tdp_adjustment;
-}
-
-int si_oland_set_tdp_od(struct amdgpu_device *adev, u32 value)
-{
-	if (!si_oland_is_overdrive_supported(adev))
-		return -EOPNOTSUPP;
-	if (value > SI_OLAND_OD_TDP_MAX)
-		return -EINVAL;
-	if (value > (u32)adev->pm.dpm.tdp_od_limit)
-		return -EINVAL;
-	adev->pm.dpm.tdp_adjustment = value;
-	return 0;
-}
-
 static void si_dpm_debugfs_print_current_performance_level(void *handle,
 						    struct seq_file *m)
 {
@@ -7927,12 +7631,12 @@ static int si_dpm_set_interrupt_state(struct amdgpu_device *adev,
 	case AMDGPU_THERMAL_IRQ_LOW_TO_HIGH:
 		switch (state) {
 		case AMDGPU_IRQ_STATE_DISABLE:
-			cg_thermal_int = RREG32(mmCG_THERMAL_INT);
+			cg_thermal_int = RREG32_SMC(mmCG_THERMAL_INT);
 			cg_thermal_int |= CG_THERMAL_INT__THERM_INT_MASK_HIGH_MASK;
 			WREG32(mmCG_THERMAL_INT, cg_thermal_int);
 			break;
 		case AMDGPU_IRQ_STATE_ENABLE:
-			cg_thermal_int = RREG32(mmCG_THERMAL_INT);
+			cg_thermal_int = RREG32_SMC(mmCG_THERMAL_INT);
 			cg_thermal_int &= ~CG_THERMAL_INT__THERM_INT_MASK_HIGH_MASK;
 			WREG32(mmCG_THERMAL_INT, cg_thermal_int);
 			break;
@@ -7944,12 +7648,12 @@ static int si_dpm_set_interrupt_state(struct amdgpu_device *adev,
 	case AMDGPU_THERMAL_IRQ_HIGH_TO_LOW:
 		switch (state) {
 		case AMDGPU_IRQ_STATE_DISABLE:
-			cg_thermal_int = RREG32(mmCG_THERMAL_INT);
+			cg_thermal_int = RREG32_SMC(mmCG_THERMAL_INT);
 			cg_thermal_int |= CG_THERMAL_INT__THERM_INT_MASK_LOW_MASK;
 			WREG32(mmCG_THERMAL_INT, cg_thermal_int);
 			break;
 		case AMDGPU_IRQ_STATE_ENABLE:
-			cg_thermal_int = RREG32(mmCG_THERMAL_INT);
+			cg_thermal_int = RREG32_SMC(mmCG_THERMAL_INT);
 			cg_thermal_int &= ~CG_THERMAL_INT__THERM_INT_MASK_LOW_MASK;
 			WREG32(mmCG_THERMAL_INT, cg_thermal_int);
 			break;
@@ -8251,9 +7955,9 @@ static int si_dpm_set_powergating_state(struct amdgpu_ip_block *ip_block,
 /* get temperature in millidegrees */
 static int si_dpm_get_temp(void *handle)
 {
-	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
 	u32 temp;
 	int actual_temp = 0;
+	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
 
 	temp = (RREG32(mmCG_MULT_THERMAL_STATUS) & CG_MULT_THERMAL_STATUS__CTF_TEMP_MASK) >>
 		CG_MULT_THERMAL_STATUS__CTF_TEMP__SHIFT;
@@ -8265,11 +7969,6 @@ static int si_dpm_get_temp(void *handle)
 
 	actual_temp = (actual_temp * 1000);
 
-	/* CTF_TEMP counts whole degrees Celsius: the trip registers
-	 * (DIG_THERM_INTH/INTL/DPM) and the fan curve anchors are in the
-	 * same unit, and the 255 sentinel above is the top of the 9 bit
-	 * range. Do not rescale.
-	 */
 	return actual_temp;
 }
 
@@ -8295,104 +7994,6 @@ static u32 si_dpm_get_mclk(void *handle, bool low)
 		return requested_state->performance_levels[0].mclk;
 	else
 		return requested_state->performance_levels[requested_state->performance_level_count - 1].mclk;
-}
-
-static int si_dpm_get_sclk_od(void *handle)
-{
-	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
-
-	/* For SI Oland, pp_sclk_od is absolute MHz (0 = disabled),
-	 * max 1000 MHz. Differs from CI percent-based OD. */
-	return si_oland_get_sclk_od(adev);
-}
-
-static int si_dpm_set_sclk_od(void *handle, uint32_t value)
-{
-	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
-
-	/* value is MHz for Oland */
-	if (value > 1000)
-		return -EINVAL;
-	return si_oland_set_sclk_od(adev, value);
-}
-
-static int si_dpm_get_mclk_od(void *handle)
-{
-	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
-
-	return si_oland_get_mclk_od(adev);
-}
-
-static int si_dpm_set_mclk_od(void *handle, uint32_t value)
-{
-	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
-
-	if (value > 1300)
-		return -EINVAL;
-	return si_oland_set_mclk_od(adev, value);
-}
-
-static int si_dpm_get_power_limit(void *handle, uint32_t *limit,
-				  enum pp_power_limit_level pp_limit_level,
-				  enum pp_power_type power_type)
-{
-	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
-	u32 tdp = adev->pm.dpm.tdp_limit;
-
-	if (adev->asic_type != CHIP_OLAND)
-		return -EOPNOTSUPP;
-	if (!tdp)
-		return -EINVAL;
-
-	switch (pp_limit_level) {
-	case PP_PWR_LIMIT_DEFAULT:
-		*limit = tdp;
-		break;
-	case PP_PWR_LIMIT_MIN:
-		*limit = tdp;
-		break;
-	case PP_PWR_LIMIT_MAX:
-		*limit = DIV_ROUND_CLOSEST(tdp * (100 + SI_OLAND_OD_TDP_MAX), 100);
-		break;
-	case PP_PWR_LIMIT_CURRENT:
-		*limit = DIV_ROUND_CLOSEST(tdp * (100 + adev->pm.dpm.tdp_adjustment), 100);
-		break;
-	default:
-		return -EINVAL;
-	}
-	return 0;
-}
-
-static int si_dpm_set_power_limit(void *handle, uint32_t limit_type, uint32_t limit)
-{
-	struct amdgpu_device *adev = (struct amdgpu_device *)handle;
-	struct ni_power_info *ni_pi = ni_get_pi(adev);
-	u32 tdp = adev->pm.dpm.tdp_limit;
-	u32 max_od = min_t(u32, SI_OLAND_OD_TDP_MAX, adev->pm.dpm.tdp_od_limit);
-	u32 max_limit = DIV_ROUND_CLOSEST(tdp * (100 + max_od), 100);
-	u32 adjust;
-	int ret;
-
-	if (adev->asic_type != CHIP_OLAND)
-		return -EOPNOTSUPP;
-	if (!tdp)
-		return -EINVAL;
-	if (limit == 0)
-		limit = tdp;
-	/* limit is in Watts (amdgpu_pm converts from uW) */
-	if (limit < tdp || limit > max_limit)
-		return -EINVAL;
-	/* Round to nearest percent so the applied gain matches the
-	 * requested limit (floor division would keep up to ~1W of
-	 * requested headroom unapplied).
-	 */
-	adjust = min_t(u32, DIV_ROUND_CLOSEST((limit - tdp) * 100, tdp), max_od);
-	ret = si_oland_set_tdp_od(adev, adjust);
-	if (ret)
-		return ret;
-	if (ni_pi->enable_power_containment && amdgpu_si_is_smc_running(adev))
-		return si_power_control_set_level(adev);
-	return 0;
 }
 
 static void si_dpm_print_power_state(void *handle,
@@ -8518,14 +8119,6 @@ static int si_dpm_read_sensor(void *handle, int idx,
 		*((uint32_t *)value) = si_dpm_get_temp(adev);
 		*size = 4;
 		return 0;
-	case AMDGPU_PP_SENSOR_MIN_FAN_RPM:
-		*((uint32_t *)value) = adev->pm.fan_min_rpm;
-		*size = 4;
-		return 0;
-	case AMDGPU_PP_SENSOR_MAX_FAN_RPM:
-		*((uint32_t *)value) = adev->pm.fan_max_rpm;
-		*size = 4;
-		return 0;
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -8571,17 +8164,9 @@ static const struct amd_pm_funcs si_dpm_funcs = {
 	.get_fan_control_mode = &si_dpm_get_fan_control_mode,
 	.set_fan_speed_pwm = &si_dpm_set_fan_speed_pwm,
 	.get_fan_speed_pwm = &si_dpm_get_fan_speed_pwm,
-	.set_fan_speed_rpm = &si_dpm_set_fan_speed_rpm,
-	.get_fan_speed_rpm = &si_dpm_get_fan_speed_rpm,
 	.check_state_equal = &si_check_state_equal,
 	.get_vce_clock_state = amdgpu_get_vce_clock_state,
 	.read_sensor = &si_dpm_read_sensor,
-	.get_sclk_od = &si_dpm_get_sclk_od,
-	.set_sclk_od = &si_dpm_set_sclk_od,
-	.get_mclk_od = &si_dpm_get_mclk_od,
-	.set_mclk_od = &si_dpm_set_mclk_od,
-	.get_power_limit = &si_dpm_get_power_limit,
-	.set_power_limit = &si_dpm_set_power_limit,
 	.pm_compute_clocks = amdgpu_legacy_dpm_compute_clocks,
 	.notify_ac_dc = si_notify_hw_of_powersource,
 };

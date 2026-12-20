@@ -36,6 +36,8 @@
 #define amdgpu_dpm_notify_ac_dc(adev) \
 		((adev)->powerplay.pp_funcs->notify_ac_dc((adev)->powerplay.pp_handle))
 
+#define amdgpu_dpm_is_legacy_dpm(adev) ((adev)->powerplay.pp_handle == (adev))
+
 int amdgpu_dpm_get_sclk(struct amdgpu_device *adev, bool low)
 {
 	const struct amd_pm_funcs *pp_funcs = adev->powerplay.pp_funcs;
@@ -566,19 +568,9 @@ int amdgpu_dpm_set_apu_thermal_limit(struct amdgpu_device *adev, uint32_t limit)
 void amdgpu_dpm_compute_clocks(struct amdgpu_device *adev)
 {
 	const struct amd_pm_funcs *pp_funcs = adev->powerplay.pp_funcs;
-	struct amdgpu_ip_block *smc_block;
 	int i;
 
 	if (!adev->pm.dpm_enabled)
-		return;
-
-	/* Skip only while the SMC IP block is suspended/powered off (e.g. in
-	 * BACO or S3), not simply because in_runpm/in_suspend is set: resume
-	 * re-enables the SMC in phase2 before UVD hw_init and pp_late_init
-	 * call compute_clocks while those flags are still true.
-	 */
-	smc_block = amdgpu_device_ip_get_ip_block(adev, AMD_IP_BLOCK_TYPE_SMC);
-	if (smc_block && !smc_block->status.hw)
 		return;
 
 	if (!pp_funcs->pm_compute_clocks)
@@ -1361,17 +1353,14 @@ int amdgpu_dpm_get_sclk_od(struct amdgpu_device *adev)
 int amdgpu_dpm_set_sclk_od(struct amdgpu_device *adev, uint32_t value)
 {
 	const struct amd_pm_funcs *pp_funcs = adev->powerplay.pp_funcs;
-	int ret = 0;
 
 	if (is_support_sw_smu(adev))
 		return -EOPNOTSUPP;
 
 	mutex_lock(&adev->pm.mutex);
 	if (pp_funcs->set_sclk_od)
-		ret = pp_funcs->set_sclk_od(adev->powerplay.pp_handle, value);
+		pp_funcs->set_sclk_od(adev->powerplay.pp_handle, value);
 	mutex_unlock(&adev->pm.mutex);
-	if (ret)
-		return ret;
 
 	if (amdgpu_dpm_dispatch_task(adev,
 				     AMD_PP_TASK_READJUST_POWER_STATE,
@@ -1401,17 +1390,14 @@ int amdgpu_dpm_get_mclk_od(struct amdgpu_device *adev)
 int amdgpu_dpm_set_mclk_od(struct amdgpu_device *adev, uint32_t value)
 {
 	const struct amd_pm_funcs *pp_funcs = adev->powerplay.pp_funcs;
-	int ret = 0;
 
 	if (is_support_sw_smu(adev))
 		return -EOPNOTSUPP;
 
 	mutex_lock(&adev->pm.mutex);
 	if (pp_funcs->set_mclk_od)
-		ret = pp_funcs->set_mclk_od(adev->powerplay.pp_handle, value);
+		pp_funcs->set_mclk_od(adev->powerplay.pp_handle, value);
 	mutex_unlock(&adev->pm.mutex);
-	if (ret)
-		return ret;
 
 	if (amdgpu_dpm_dispatch_task(adev,
 				     AMD_PP_TASK_READJUST_POWER_STATE,

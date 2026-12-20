@@ -385,14 +385,6 @@ static void query_dp_dual_mode_adaptor(
 			CONN_DATA_DETECT(link, type2_dongle_buf, sizeof(type2_dongle_buf),
 					"DP-DVI passive dongle %dMhz: ",
 					DP_ADAPTOR_DVI_MAX_TMDS_CLK / 1000);
-			/* Oland (DCE 6.4) 75Hz quirk, same override as at the
-			 * end of this function, needed here because this
-			 * branch returns early.
-			 */
-			if (link && link->ctx &&
-			    link->ctx->dce_version == DCE_VERSION_6_4)
-				sink_cap->max_hdmi_pixel_clock =
-					DP_ADAPTOR_OLAND_DVI_MAX_TMDS_CLK;
 			return;
 		}
 	}
@@ -486,18 +478,6 @@ static void query_dp_dual_mode_adaptor(
 		}
 		sink_cap->is_dongle_type_one = true;
 	}
-
-	/* Oland (DCE 6.4) 75Hz quirk: passive dongles without an HDMI
-	 * signature are treated as single-link DVI (165MHz), which prunes
-	 * 1920x1080@75 (174.88MHz, within the monitor's 200MHz range and
-	 * the 297MHz HW HDMI limit). Allow 200MHz on Oland.
-	 */
-	if ((*dongle == DISPLAY_DONGLE_DP_DVI_DONGLE ||
-	     *dongle == DISPLAY_DONGLE_DP_HDMI_MISMATCHED_DONGLE) &&
-	    link && link->ctx &&
-	    link->ctx->dce_version == DCE_VERSION_6_4)
-		sink_cap->max_hdmi_pixel_clock =
-			DP_ADAPTOR_OLAND_DVI_MAX_TMDS_CLK;
 
 	return;
 }
@@ -1464,11 +1444,8 @@ static bool detect_link_and_local_sink(struct dc_link *link,
 		    !sink->edid_caps.edid_hdmi)
 			sink->sink_signal = SIGNAL_TYPE_DVI_SINGLE_LINK;
 		else if (dc_is_dvi_signal(sink->sink_signal) &&
-			 ((dc_is_dvi_signal(link->connector_signal) &&
-			   aud_support->hdmi_audio_native) ||
-			  (link->connector_signal == SIGNAL_TYPE_DISPLAY_PORT &&
-			   !link->aux_mode &&
-			   aud_support->hdmi_audio_on_dongle)) &&
+			 dc_is_dvi_signal(link->connector_signal) &&
+			 aud_support->hdmi_audio_native &&
 			 sink->edid_caps.edid_hdmi)
 			sink->sink_signal = SIGNAL_TYPE_HDMI_TYPE_A;
 

@@ -1286,18 +1286,18 @@ static ssize_t amdgpu_set_pp_sclk_od(struct device *dev,
 
 	ret = kstrtol(buf, 0, &value);
 
-	if (ret || value < 0 || value > U32_MAX)
+	if (ret)
 		return -EINVAL;
 
 	ret = amdgpu_pm_get_access(adev);
 	if (ret < 0)
 		return ret;
 
-	ret = amdgpu_dpm_set_sclk_od(adev, (uint32_t)value);
+	amdgpu_dpm_set_sclk_od(adev, (uint32_t)value);
 
 	amdgpu_pm_put_access(adev);
 
-	return ret ? ret : count;
+	return count;
 }
 
 static ssize_t amdgpu_get_pp_mclk_od(struct device *dev,
@@ -1332,18 +1332,18 @@ static ssize_t amdgpu_set_pp_mclk_od(struct device *dev,
 
 	ret = kstrtol(buf, 0, &value);
 
-	if (ret || value < 0 || value > U32_MAX)
+	if (ret)
 		return -EINVAL;
 
 	ret = amdgpu_pm_get_access(adev);
 	if (ret < 0)
 		return ret;
 
-	ret = amdgpu_dpm_set_mclk_od(adev, (uint32_t)value);
+	amdgpu_dpm_set_mclk_od(adev, (uint32_t)value);
 
 	amdgpu_pm_put_access(adev);
 
-	return ret ? ret : count;
+	return count;
 }
 
 /**
@@ -2642,15 +2642,9 @@ static int default_attr_update(struct amdgpu_device *adev, struct amdgpu_device_
 	}
 
 	if (DEVICE_ATTR_IS(mem_busy_percent)) {
-		/* SI without the PowerPlay backend (legacy dpm) has no
-		 * memory-activity source; keep the node hidden instead of a
-		 * broken read.
-		 */
 		if ((adev->flags & AMD_IS_APU &&
 		     gc_ver != IP_VERSION(9, 4, 3)) ||
-		    gc_ver == IP_VERSION(9, 0, 1) ||
-		    (adev->family == AMDGPU_FAMILY_SI &&
-		     amdgpu_dpm_is_legacy_dpm(adev)))
+		    gc_ver == IP_VERSION(9, 0, 1))
 			*states = ATTR_STATE_UNSUPPORTED;
 	} else if (DEVICE_ATTR_IS(vcn_busy_percent)) {
 		if (!(gc_ver == IP_VERSION(9, 3, 0) ||
@@ -2700,9 +2694,7 @@ static int default_attr_update(struct amdgpu_device *adev, struct amdgpu_device_
 	} else if (DEVICE_ATTR_IS(pp_features)) {
 		if ((adev->flags & AMD_IS_APU &&
 		     gc_ver != IP_VERSION(9, 4, 3)) ||
-		    (gc_ver < IP_VERSION(9, 0, 0) &&
-		     !(adev->family == AMDGPU_FAMILY_SI &&
-		       adev->powerplay.pp_handle)))
+		    gc_ver < IP_VERSION(9, 0, 0))
 			*states = ATTR_STATE_UNSUPPORTED;
 
 		if (adev->scpm_enabled) {
@@ -2710,9 +2702,7 @@ static int default_attr_update(struct amdgpu_device *adev, struct amdgpu_device_
 			dev_attr->store = NULL;
 		}
 	} else if (DEVICE_ATTR_IS(gpu_metrics)) {
-		if (gc_ver < IP_VERSION(9, 1, 0) &&
-		    !(adev->family == AMDGPU_FAMILY_SI &&
-		      adev->powerplay.pp_handle))
+		if (gc_ver < IP_VERSION(9, 1, 0))
 			*states = ATTR_STATE_UNSUPPORTED;
 	} else if (DEVICE_ATTR_IS(pp_power_profile_mode)) {
 		if (amdgpu_dpm_get_power_profile_mode(adev, NULL) == -EOPNOTSUPP)
@@ -3816,11 +3806,7 @@ static umode_t hwmon_attributes_visible(struct kobject *kobj,
 	    attr == &sensor_dev_attr_power1_cap_min.dev_attr.attr ||
 	    attr == &sensor_dev_attr_power1_cap.dev_attr.attr ||
 	    attr == &sensor_dev_attr_power1_cap_default.dev_attr.attr) {
-		/* Oland exposes power1_cap via the OverDrive backend, so
-		 * exempt it from the SI-wide hiding of these attributes.
-		 */
-		if ((adev->family == AMDGPU_FAMILY_SI &&
-		     adev->asic_type != CHIP_OLAND) ||
+		if (adev->family == AMDGPU_FAMILY_SI ||
 		    ((adev->flags & AMD_IS_APU) && gc_ver != IP_VERSION(10, 3, 1) &&
 		     (gc_ver != IP_VERSION(9, 4, 3) && gc_ver != IP_VERSION(9, 4, 4))) ||
 		    (amdgpu_sriov_vf(adev) && gc_ver == IP_VERSION(11, 0, 3)))
@@ -3831,12 +3817,8 @@ static umode_t hwmon_attributes_visible(struct kobject *kobj,
 	    amdgpu_virt_cap_is_rw(&adev->virt.virt_caps, AMDGPU_VIRT_CAP_POWER_LIMIT))
 		effective_mode |= S_IWUSR;
 
-	/* not implemented yet for APUs having < GC 9.3.0 (Renoir).
-	 * Oland PowerPlay reports a DVFS-scaled TDP estimate via
-	 * si_estimate_gpu_power(), so exempt it from the SI-wide hide.
-	 */
-	if (((adev->family == AMDGPU_FAMILY_SI &&
-	      adev->asic_type != CHIP_OLAND) ||
+	/* not implemented yet for APUs having < GC 9.3.0 (Renoir) */
+	if (((adev->family == AMDGPU_FAMILY_SI) ||
 	     ((adev->flags & AMD_IS_APU) && (gc_ver < IP_VERSION(9, 3, 0)))) &&
 	    (attr == &sensor_dev_attr_power1_average.dev_attr.attr))
 		return 0;
@@ -3866,14 +3848,7 @@ static umode_t hwmon_attributes_visible(struct kobject *kobj,
 	     attr == &sensor_dev_attr_fan1_min.dev_attr.attr))
 		return 0;
 
-	/* Oland PowerPlay reports vddc from the live performance level
-	 * via AMDGPU_PP_SENSOR_VDDGFX, so exempt it from the SI-wide hide.
-	 * Oland on the legacy DPM backend has no such sensor, so keep it
-	 * hidden there.
-	 */
-	if (((adev->family == AMDGPU_FAMILY_SI &&
-	      (adev->asic_type != CHIP_OLAND ||
-	       adev->powerplay.pp_handle == adev)) ||
+	if ((adev->family == AMDGPU_FAMILY_SI ||	/* not implemented yet */
 	     adev->family == AMDGPU_FAMILY_KV ||	/* not implemented yet */
 	     amdgpu_is_multi_aid(adev)) &&
 	    (attr == &sensor_dev_attr_in0_input.dev_attr.attr ||
@@ -3900,16 +3875,7 @@ static umode_t hwmon_attributes_visible(struct kobject *kobj,
 	     attr == &sensor_dev_attr_freq2_label.dev_attr.attr))
 		return 0;
 
-	/* Oland PowerPlay reports the single CTF_TEMP sensor under the
-	 * hotspot/mem names with shared trips (see
-	 * si_get_thermal_temperature_range), so exempt it here. The legacy
-	 * si_dpm backend has none of those sensors, so keep them hidden
-	 * there.
-	 */
-	if ((((adev->flags & AMD_IS_APU) || gc_ver < IP_VERSION(9, 0, 0)) &&
-	     !(adev->family == AMDGPU_FAMILY_SI &&
-	       adev->asic_type == CHIP_OLAND &&
-	       adev->powerplay.pp_handle != adev)) &&
+	if (((adev->flags & AMD_IS_APU) || gc_ver < IP_VERSION(9, 0, 0)) &&
 	    (gc_ver != IP_VERSION(9, 4, 3) && gc_ver != IP_VERSION(9, 4, 4)) &&
 	    (attr == &sensor_dev_attr_temp2_input.dev_attr.attr ||
 	     attr == &sensor_dev_attr_temp2_label.dev_attr.attr ||
@@ -3931,15 +3897,8 @@ static umode_t hwmon_attributes_visible(struct kobject *kobj,
 			return attr->mode;
 	}
 
-	/* only SOC15 dGPUs support hotspot and mem temperatures, plus
-	 * Oland PowerPlay which shares its single CTF sensor/trips across
-	 * the temp1/2/3 names (see si_get_thermal_temperature_range). The
-	 * legacy si_dpm backend does not, so keep them hidden there.
-	 */
-	if ((((adev->flags & AMD_IS_APU) || gc_ver < IP_VERSION(9, 0, 0)) &&
-	     !(adev->family == AMDGPU_FAMILY_SI &&
-	       adev->asic_type == CHIP_OLAND &&
-	       adev->powerplay.pp_handle != adev)) &&
+	/* only SOC15 dGPUs support hotspot and mem temperatures */
+	if (((adev->flags & AMD_IS_APU) || gc_ver < IP_VERSION(9, 0, 0)) &&
 	    (attr == &sensor_dev_attr_temp2_crit_hyst.dev_attr.attr ||
 	     attr == &sensor_dev_attr_temp3_crit_hyst.dev_attr.attr ||
 	     attr == &sensor_dev_attr_temp1_emergency.dev_attr.attr ||

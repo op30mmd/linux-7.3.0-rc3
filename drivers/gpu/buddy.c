@@ -799,8 +799,7 @@ __alloc_range_bias(struct gpu_buddy *mm,
 				continue;
 		}
 
-		if (!fallback && gpu_buddy_block_is_free(block) &&
-		    block_incompatible(block, flags))
+		if (!fallback && block_incompatible(block, flags))
 			continue;
 
 		if (contains(start, end, block_start, block_end) &&
@@ -820,13 +819,8 @@ __alloc_range_bias(struct gpu_buddy *mm,
 				goto err_undo;
 		}
 
-		if (flags & GPU_BUDDY_TOPDOWN_ALLOCATION) {
-			list_add(&block->left->tmp_link, &dfs);
-			list_add(&block->right->tmp_link, &dfs);
-		} else {
-			list_add(&block->right->tmp_link, &dfs);
-			list_add(&block->left->tmp_link, &dfs);
-		}
+		list_add(&block->right->tmp_link, &dfs);
+		list_add(&block->left->tmp_link, &dfs);
 	} while (1);
 
 	return ERR_PTR(-ENOSPC);
@@ -889,42 +883,12 @@ get_maxblock(struct gpu_buddy *mm,
 }
 
 static struct gpu_buddy_block *
-gpu_buddy_find_block_in_tree(struct gpu_buddy *mm,
-			     enum gpu_buddy_free_tree tree,
-			     unsigned int order,
-			     unsigned long flags,
-			     unsigned int *tmp_order)
-{
-	struct gpu_buddy_block *block = NULL;
-	struct rb_root *root;
-	unsigned int tmp;
-
-	if (flags & GPU_BUDDY_TOPDOWN_ALLOCATION) {
-		block = get_maxblock(mm, order, tree);
-		if (block)
-			*tmp_order = gpu_buddy_block_order(block);
-		return block;
-	}
-
-	for (tmp = order; tmp <= mm->max_order; ++tmp) {
-		/* Get RB tree root for this order and tree */
-		root = &mm->free_trees[tree][tmp];
-		block = rbtree_last_free_block(root);
-		if (block) {
-			*tmp_order = tmp;
-			return block;
-		}
-	}
-
-	return NULL;
-}
-
-static struct gpu_buddy_block *
 alloc_from_freetree(struct gpu_buddy *mm,
 		    unsigned int order,
 		    unsigned long flags)
 {
-	struct gpu_buddy_block *block;
+	struct gpu_buddy_block *block = NULL;
+	struct rb_root *root;
 	enum gpu_buddy_free_tree tree;
 	unsigned int tmp;
 	int err;
@@ -932,12 +896,33 @@ alloc_from_freetree(struct gpu_buddy *mm,
 	tree = (flags & GPU_BUDDY_CLEAR_ALLOCATION) ?
 		GPU_BUDDY_CLEAR_TREE : GPU_BUDDY_DIRTY_TREE;
 
-	block = gpu_buddy_find_block_in_tree(mm, tree, order, flags, &tmp);
+	if (flags & GPU_BUDDY_TOPDOWN_ALLOCATION) {
+		block = get_maxblock(mm, order, tree);
+		if (block)
+			/* Store the obtained block order */
+			tmp = gpu_buddy_block_order(block);
+	} else {
+		for (tmp = order; tmp <= mm->max_order; ++tmp) {
+			/* Get RB tree root for this order and tree */
+			root = &mm->free_trees[tree][tmp];
+			block = rbtree_last_free_block(root);
+			if (block)
+				break;
+		}
+	}
+
 	if (!block) {
 		/* Try allocating from the other tree */
 		tree = (tree == GPU_BUDDY_CLEAR_TREE) ?
 			GPU_BUDDY_DIRTY_TREE : GPU_BUDDY_CLEAR_TREE;
-		block = gpu_buddy_find_block_in_tree(mm, tree, order, flags, &tmp);
+
+		for (tmp = order; tmp <= mm->max_order; ++tmp) {
+			root = &mm->free_trees[tree][tmp];
+			block = rbtree_last_free_block(root);
+			if (block)
+				break;
+		}
+
 		if (!block)
 			return ERR_PTR(-ENOSPC);
 	}
@@ -1012,42 +997,13 @@ gpu_buddy_find_block_aligned(struct gpu_buddy *mm,
 }
 
 static struct gpu_buddy_block *
-gpu_buddy_find_aligned_in_tree(struct gpu_buddy *mm,
-			       enum gpu_buddy_free_tree tree,
-			       unsigned int order,
-			       unsigned int alignment,
-			       unsigned long flags)
-{
-	struct gpu_buddy_block *max_block = NULL;
-	unsigned int tmp;
-
-	for (tmp = order; tmp <= mm->max_order; ++tmp) {
-		struct gpu_buddy_block *block;
-
-		block = gpu_buddy_find_block_aligned(mm, tree, tmp,
-						     alignment, flags);
-		if (!block)
-			continue;
-
-		if (!(flags & GPU_BUDDY_TOPDOWN_ALLOCATION))
-			return block;
-
-		if (!max_block ||
-		    gpu_buddy_block_offset(block) > gpu_buddy_block_offset(max_block))
-			max_block = block;
-	}
-
-	return max_block;
-}
-
-static struct gpu_buddy_block *
 gpu_buddy_offset_aligned_allocation(struct gpu_buddy *mm,
 				    u64 size,
 				    u64 min_block_size,
 				    unsigned long flags)
 {
-	struct gpu_buddy_block *block;
-	unsigned int order, alignment;
+	struct gpu_buddy_block *block = NULL;
+	unsigned int order, tmp, alignment;
 	enum gpu_buddy_free_tree tree;
 	unsigned long pages;
 	int err;
@@ -1059,12 +1015,18 @@ gpu_buddy_offset_aligned_allocation(struct gpu_buddy *mm,
 	tree = (flags & GPU_BUDDY_CLEAR_ALLOCATION) ?
 		GPU_BUDDY_CLEAR_TREE : GPU_BUDDY_DIRTY_TREE;
 
-	block = gpu_buddy_find_aligned_in_tree(mm, tree, order, alignment, flags);
-	if (!block) {
-		tree = (tree == GPU_BUDDY_CLEAR_TREE) ?
-			GPU_BUDDY_DIRTY_TREE : GPU_BUDDY_CLEAR_TREE;
-		block = gpu_buddy_find_aligned_in_tree(mm, tree, order,
-						       alignment, flags);
+	for (tmp = order; tmp <= mm->max_order; ++tmp) {
+		block = gpu_buddy_find_block_aligned(mm, tree, tmp,
+						     alignment, flags);
+		if (!block) {
+			tree = (tree == GPU_BUDDY_CLEAR_TREE) ?
+				GPU_BUDDY_DIRTY_TREE : GPU_BUDDY_CLEAR_TREE;
+			block = gpu_buddy_find_block_aligned(mm, tree, tmp,
+							     alignment, flags);
+		}
+
+		if (block)
+			break;
 	}
 
 	if (!block)

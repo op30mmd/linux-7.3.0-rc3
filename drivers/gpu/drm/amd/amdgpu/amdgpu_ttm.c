@@ -143,20 +143,11 @@ static void amdgpu_evict_flags(struct ttm_buffer_object *bo,
 			/* Try evicting to the CPU inaccessible part of VRAM
 			 * first, but only set GTT as busy placement, so this
 			 * BO will be evicted to GTT rather than causing other
-			 * BOs to be evicted from VRAM. Strip the visible-BAR
-			 * fallback placement so eviction cannot target BAR.
+			 * BOs to be evicted from VRAM
 			 */
 			amdgpu_bo_placement_from_domain(abo, AMDGPU_GEM_DOMAIN_VRAM |
 							AMDGPU_GEM_DOMAIN_GTT |
 							AMDGPU_GEM_DOMAIN_CPU);
-			if (abo->placement.num_placement > 1 &&
-			    abo->placements[1].mem_type == TTM_PL_VRAM) {
-				memmove(&abo->placements[1],
-					&abo->placements[2],
-					(abo->placement.num_placement - 2) *
-					sizeof(abo->placements[0]));
-				abo->placement.num_placement--;
-			}
 			abo->placements[0].fpfn = adev->gmc.visible_vram_size >> PAGE_SHIFT;
 			abo->placements[0].lpfn = 0;
 			abo->placements[0].flags |= TTM_PL_FLAG_DESIRED;
@@ -528,6 +519,7 @@ static int amdgpu_bo_move(struct ttm_buffer_object *bo, bool evict,
 			  struct ttm_place *hop)
 {
 	struct amdgpu_device *adev;
+	struct amdgpu_bo *abo;
 	struct ttm_resource *old_mem = bo->resource;
 	int r;
 
@@ -547,6 +539,7 @@ static int amdgpu_bo_move(struct ttm_buffer_object *bo, bool evict,
 			return r;
 	}
 
+	abo = ttm_to_amdgpu_bo(bo);
 	adev = amdgpu_ttm_adev(bo->bdev);
 
 	if (!old_mem || (old_mem->mem_type == TTM_PL_SYSTEM &&
@@ -599,6 +592,15 @@ static int amdgpu_bo_move(struct ttm_buffer_object *bo, bool evict,
 		amdgpu_bo_move_notify(bo, evict, new_mem);
 		ttm_bo_move_null(bo, new_mem);
 		return 0;
+	}
+
+	if (bo->type == ttm_bo_type_device &&
+	    new_mem->mem_type == TTM_PL_VRAM &&
+	    old_mem->mem_type != TTM_PL_VRAM) {
+		/* amdgpu_bo_fault_reserve_notify will re-set this if the CPU
+		 * accesses the BO after it's moved.
+		 */
+		abo->flags &= ~AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
 	}
 
 	if (adev->mman.buffer_funcs_enabled &&
@@ -1482,60 +1484,13 @@ uint64_t amdgpu_ttm_tt_pte_flags(struct amdgpu_device *adev, struct ttm_tt *ttm,
 }
 
 /*
- * amdgpu_bo_belongs_to_keep_pid - Check if a BO belongs to the protected PID
- *
- * @adev: amdgpu device
- * @abo: amdgpu BO to test
- *
- * A BO belongs to the protected PID if any of the VMs it is bound to has
- * task_info matching keep_vram_pid (either tgid or tid). Called with the
- * BO's dma_resv held, which stabilizes the vm_bo list against concurrent
- * amdgpu_vm_bo_del(). task_info integers are read with READ_ONCE as they
- * can be updated concurrently by amdgpu_vm_set_task_info() on CS.
- *
- * Return true if the BO must be kept in VRAM.
- */
-bool amdgpu_bo_belongs_to_keep_pid(struct amdgpu_device *adev,
-				    struct amdgpu_bo *abo)
-{
-	pid_t keep_pid = READ_ONCE(adev->keep_vram_pid);
-	struct amdgpu_vm_bo_base *base;
-
-	if (keep_pid <= 0)
-		return false;
-
-	for (base = abo->vm_bo; base; base = base->next) {
-		if (base->vm) {
-			struct amdgpu_task_info *ti = amdgpu_vm_get_task_info_vm(base->vm);
-
-			if (ti) {
-				pid_t tgid = READ_ONCE(ti->tgid);
-				pid_t pid = READ_ONCE(ti->task.pid);
-
-				amdgpu_vm_put_task_info(ti);
-				if (tgid == keep_pid || pid == keep_pid) {
-					pr_debug_ratelimited("amdgpu_ttm: BO %p belongs to protected PID %d (tgid=%d pid=%d)\n",
-							     abo, keep_pid, tgid, pid);
-					return true;
-				}
-			}
-		}
-	}
-	return false;
-}
-
-/*
  * amdgpu_ttm_bo_eviction_valuable - Check to see if we can evict a buffer
  * object.
  *
- * Return true if eviction is sensible. Called by TTM on behalf of
- * ttm_bo_mem_force_space() / ttm_bo_evict_alloc() which tries to evict buffer
- * objects until it can find space for a new object, and by ttm_bo_swapout().
- *
- * Note: ttm_resource_manager_evict_all() (used by amdgpu_ttm_evict_resources)
- * calls ttm_bo_evict_first() which does NOT consult eviction_valuable, so
- * bulk VRAM eviction must not use that helper when keep_vram_pid protection
- * is required. Use amdgpu_ttm_evict_vram_for_keep_pid() instead.
+ * Return true if eviction is sensible. Called by ttm_mem_evict_first() on
+ * behalf of ttm_bo_mem_force_space() which tries to evict buffer objects until
+ * it can find space for a new object and by ttm_bo_force_list_clean() which is
+ * used to clean out a memory space.
  */
 static bool amdgpu_ttm_bo_eviction_valuable(struct ttm_buffer_object *bo,
 					    const struct ttm_place *place)
@@ -1570,40 +1525,6 @@ static bool amdgpu_ttm_bo_eviction_valuable(struct ttm_buffer_object *bo,
 	if (bo->type == ttm_bo_type_kernel &&
 	    !amdgpu_vm_evictable(ttm_to_amdgpu_bo(bo)))
 		return false;
-
-	/* If keep_vram_pid is set, protect this PID's BOs from eviction by
-	 * other processes, unless the caller requires a contiguous placement (e.g.
-	 * visible VRAM scanout pinning on 256 MB BAR devices).
-	 */
-	if (bo->resource->mem_type == TTM_PL_VRAM) {
-		struct amdgpu_device *adev = amdgpu_ttm_adev(bo->bdev);
-		pid_t keep_pid = adev ? READ_ONCE(adev->keep_vram_pid) : 0;
-		bool constrained_place = place &&
-			(place->flags & TTM_PL_FLAG_CONTIGUOUS);
-
-		if (keep_pid > 0 &&
-		    current->tgid != keep_pid && current->pid != keep_pid &&
-		    !constrained_place &&
-		    amdgpu_bo_belongs_to_keep_pid(adev, ttm_to_amdgpu_bo(bo))) {
-			pr_debug_ratelimited("amdgpu_ttm: protecting BO %p from foreign eviction (keep_pid=%d, caller pid=%d tgid=%d)\n",
-					     bo, keep_pid, current->pid, current->tgid);
-			return false;
-		}
-
-		/* Do not bounce in-flight CPU_ACCESS_REQUIRED BOs out of
-		 * visible BAR for another non-contiguous BAR allocation.
-		 */
-		if (adev && !amdgpu_gmc_vram_full_visible(&adev->gmc) &&
-		    place && place->mem_type == TTM_PL_VRAM &&
-		    place->lpfn &&
-		    place->lpfn <= (adev->gmc.visible_vram_size >> PAGE_SHIFT) &&
-		    !constrained_place &&
-		    (abo->flags & AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED) &&
-		    amdgpu_res_cpu_visible(adev, bo->resource) &&
-		    !dma_resv_test_signaled(bo->base.resv,
-					    DMA_RESV_USAGE_BOOKKEEP))
-			return false;
-	}
 
 	/* If bo is a KFD BO, check if the bo belongs to the current process.
 	 * If true, then return false as any KFD process needs all its BOs to
@@ -2795,128 +2716,6 @@ int amdgpu_ttm_evict_resources(struct amdgpu_device *adev, int mem_type)
 	}
 
 	return ttm_resource_manager_evict_all(&adev->mman.bdev, man);
-}
-
-/*
- * amdgpu_ttm_evict_for_keep_pid_walk - LRU walk state for selective eviction
- * @walk: TTM LRU walk base; process_bo is called with the BO locked
- * @adev: amdgpu device carrying keep_vram_pid
- */
-struct amdgpu_ttm_evict_for_keep_pid_walk {
-	struct ttm_lru_walk walk;
-	struct amdgpu_device *adev;
-};
-
-/*
- * amdgpu_ttm_evict_for_keep_pid_cb - evict one BO unless protected by keep_vram_pid
- *
- * Called with @bo locked and referenced by ttm_lru_walk_for_evict().
- * Returns BO size on successful eviction (walk progress), 0 to skip this BO,
- * or a negative error for fatal failures.
- */
-static s64 amdgpu_ttm_evict_for_keep_pid_cb(struct ttm_lru_walk *walk,
-					    struct ttm_buffer_object *bo)
-{
-	struct amdgpu_ttm_evict_for_keep_pid_walk *ew =
-		container_of(walk, struct amdgpu_ttm_evict_for_keep_pid_walk, walk);
-	struct amdgpu_device *adev = ew->adev;
-	struct ttm_operation_ctx *ctx = walk->arg.ctx;
-	struct ttm_placement placement;
-	int ret;
-
-	/* Only VRAM is selectively evicted; walk is already VRAM-only. */
-	if (!bo->resource || bo->resource->mem_type != TTM_PL_VRAM)
-		return 0;
-
-	/* Never evict pinned or deleted BOs here. */
-	if (bo->pin_count || !kref_read(&bo->base.refcount))
-		return 0;
-
-	/* Never move in-flight BOs: BOOKKEEP fences unsignaled means the GPU
-	 * may still be reading them. ttm_bo_validate() would wait in sysfs
-	 * context then move under executing IBs -> gfxhub fault at 0x0 and
-	 * CP stall (see crashes 20261004-003247 / 20261004-010820, 2-3s after
-	 * keep_vram_pid store, signaled = emitted - 3). Skip instead.
-	 */
-	if (!dma_resv_test_signaled(bo->base.resv, DMA_RESV_USAGE_BOOKKEEP))
-		return 0;
-
-	if (amdgpu_bo_is_amdgpu_bo(bo)) {
-		struct amdgpu_bo *abo = ttm_to_amdgpu_bo(bo);
-
-		/* Keep the protected PID resident. */
-		if (amdgpu_bo_belongs_to_keep_pid(adev, abo))
-			return 0;
-
-		/* Respect page-table evictability like eviction_valuable(). */
-		if (bo->type == ttm_bo_type_kernel &&
-		    !amdgpu_vm_evictable(abo))
-			return 0;
-	} else {
-		/* For non-amdgpu BOs fall back to the generic valuable check. */
-		struct ttm_place place = { .mem_type = TTM_PL_VRAM };
-
-		if (!ttm_bo_eviction_valuable(bo, &place))
-			return 0;
-	}
-
-	/* Reuse the normal VRAM->GTT eviction destination. */
-	bo->bdev->funcs->evict_flags(bo, &placement);
-	ret = ttm_bo_validate(bo, &placement, ctx);
-	if (!ret)
-		return bo->base.size;
-
-	/* Non-fatal: busy / no space / pinned / interrupted -> skip this BO. */
-	if (ret == -ENOMEM || ret == -ENOSPC || ret == -EBUSY ||
-	    ret == -EINVAL || ret == -ERESTARTSYS || ret == -EINTR)
-		return 0;
-
-	return ret;
-}
-
-/**
- * amdgpu_ttm_evict_vram_for_keep_pid - evict VRAM except protected PID's BOs
- * @adev: amdgpu device object
- *
- * Evicts all VRAM buffers to GTT/CPU except those belonging to
- * adev->keep_vram_pid. Unlike amdgpu_ttm_evict_resources() (which uses
- * ttm_resource_manager_evict_all() -> ttm_bo_evict_first() and bypasses
- * eviction_valuable), this walk honors the keep_vram_pid protection so that
- * "echo <pid> > keep_vram_pid" leaves <pid> resident while pushing
- * background buffers out.
- *
- * Returns:
- * 0 for success or a negative error code on fatal failure. Skipped (busy,
- * pinned, protected) BOs are not treated as errors.
- */
-int amdgpu_ttm_evict_vram_for_keep_pid(struct amdgpu_device *adev)
-{
-	struct ttm_resource_manager *man =
-		ttm_manager_type(&adev->mman.bdev, TTM_PL_VRAM);
-	struct ttm_operation_ctx ctx = { };
-	struct amdgpu_ttm_evict_for_keep_pid_walk ew = {
-		.walk = {
-			.process_bo = amdgpu_ttm_evict_for_keep_pid_cb,
-			.arg = {
-				.ctx = &ctx,
-				.trylock_only = true,
-			},
-		},
-		.adev = adev,
-	};
-	s64 ret;
-
-	if (!man)
-		return -EINVAL;
-
-	/* Walk the whole VRAM LRU; progress is bytes evicted. */
-	ret = ttm_lru_walk_for_evict(&ew.walk, &adev->mman.bdev, man, LLONG_MAX);
-	/* -EBUSY/-EALREADY just mean "some BOs skipped", not fatal. */
-	if (ret == -EBUSY || ret == -EALREADY)
-		return 0;
-	if (ret < 0)
-		return ret;
-	return 0;
 }
 
 void amdgpu_sdma_set_buffer_funcs_scheds(struct amdgpu_device *adev,

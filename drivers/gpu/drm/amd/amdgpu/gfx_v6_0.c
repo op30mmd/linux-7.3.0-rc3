@@ -644,7 +644,6 @@ static void gfx_v6_0_tiling_mode_table_init(struct amdgpu_device *adev)
 		for (reg_offset = 0; reg_offset < num_tile_mode_states; reg_offset++)
 			WREG32(mmGB_TILE_MODE0 + reg_offset, tilemode[reg_offset]);
 	} else if (adev->asic_type == CHIP_OLAND) {
-		/* Oland uses 4-pipe P4_8x16 (matches GB_ADDR_CONFIG / DMIF / Mesa m_pipes=4) */
 		tilemode[0] =   MICRO_TILE_MODE(ADDR_SURF_DEPTH_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
 				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
@@ -672,42 +671,59 @@ static void gfx_v6_0_tiling_mode_table_init(struct amdgpu_device *adev)
 		tilemode[3] =   MICRO_TILE_MODE(ADDR_SURF_DEPTH_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
 				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
+				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_128B) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
 				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
-				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_2) |
-				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1) |
-				NUM_BANKS(ADDR_SURF_8_BANK) |
-				TILE_SPLIT(split_equal_to_row_size);
+				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_4) |
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_4);
 		tilemode[4] =   MICRO_TILE_MODE(ADDR_SURF_DEPTH_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_1D_TILED_THIN1) |
-				PIPE_CONFIG(ADDR_SURF_P4_8x16);
+				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
+				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_64B) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
+				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
+				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_2) |
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_2);
 		tilemode[5] =   MICRO_TILE_MODE(ADDR_SURF_DEPTH_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
 				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
-				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_512B) |
+				TILE_SPLIT(split_equal_to_row_size) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
 				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
 				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_2) |
-				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1) |
-				NUM_BANKS(ADDR_SURF_4_BANK);
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_2);
 		tilemode[6] =   MICRO_TILE_MODE(ADDR_SURF_DEPTH_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
 				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
-				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_256B) |
+				TILE_SPLIT(split_equal_to_row_size) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
 				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
-				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_4) |
-				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1) |
-				NUM_BANKS(ADDR_SURF_4_BANK);
+				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_1) |
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_2);
 		tilemode[7] =   MICRO_TILE_MODE(ADDR_SURF_DEPTH_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
 				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
-				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_1KB) |
+				TILE_SPLIT(split_equal_to_row_size) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
 				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
 				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_4) |
-				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1) |
-				NUM_BANKS(ADDR_SURF_2_BANK);
-		tilemode[8] =   ARRAY_MODE(ARRAY_LINEAR_ALIGNED);
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_4);
+		tilemode[8] =   MICRO_TILE_MODE(ADDR_SURF_DISPLAY_MICRO_TILING) |
+				ARRAY_MODE(ARRAY_LINEAR_ALIGNED) |
+				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
+				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_64B) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
+				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
+				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_2) |
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_2);
 		tilemode[9] =   MICRO_TILE_MODE(ADDR_SURF_DISPLAY_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_1D_TILED_THIN1) |
-				PIPE_CONFIG(ADDR_SURF_P4_8x16);
+				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
+				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_64B) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
+				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
+				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_2) |
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_2);
 		tilemode[10] =  MICRO_TILE_MODE(ADDR_SURF_DISPLAY_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
 				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
@@ -734,7 +750,12 @@ static void gfx_v6_0_tiling_mode_table_init(struct amdgpu_device *adev)
 				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_2);
 		tilemode[13] =  MICRO_TILE_MODE(ADDR_SURF_THIN_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_1D_TILED_THIN1) |
-				PIPE_CONFIG(ADDR_SURF_P4_8x16);
+				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
+				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_64B) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
+				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
+				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_2) |
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_2);
 		tilemode[14] =  MICRO_TILE_MODE(ADDR_SURF_THIN_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
 				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
@@ -788,54 +809,44 @@ static void gfx_v6_0_tiling_mode_table_init(struct amdgpu_device *adev)
 				TILE_SPLIT(split_equal_to_row_size);
 		tilemode[21] =  MICRO_TILE_MODE(ADDR_SURF_THIN_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
-				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
+				PIPE_CONFIG(ADDR_SURF_P8_32x32_8x16) |
 				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_256B) |
-				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
+				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_2) |
 				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_4) |
-				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1) |
-				NUM_BANKS(ADDR_SURF_8_BANK);
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_2);
 		tilemode[22] =  MICRO_TILE_MODE(ADDR_SURF_THIN_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
-				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
+				PIPE_CONFIG(ADDR_SURF_P8_32x32_8x16) |
 				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_256B) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
 				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
-				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_2) |
-				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1) |
-				NUM_BANKS(ADDR_SURF_8_BANK);
+				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_4) |
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_4);
 		tilemode[23] =  MICRO_TILE_MODE(ADDR_SURF_THIN_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
-				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
+				PIPE_CONFIG(ADDR_SURF_P8_32x32_8x16) |
 				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_256B) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
 				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
-				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_4) |
-				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1) |
-				NUM_BANKS(ADDR_SURF_4_BANK);
+				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_2) |
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_2);
 		tilemode[24] =  MICRO_TILE_MODE(ADDR_SURF_THIN_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
-				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
+				PIPE_CONFIG(ADDR_SURF_P8_32x32_8x16) |
 				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_512B) |
+				NUM_BANKS(ADDR_SURF_16_BANK) |
 				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
-				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_2) |
-				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1) |
-				NUM_BANKS(ADDR_SURF_4_BANK);
-		for (reg_offset = 25; reg_offset <= 29; reg_offset++)
-			tilemode[reg_offset] =
-				MICRO_TILE_MODE(ADDR_SURF_THIN_MICRO_TILING) |
+				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_1) |
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_2);
+		tilemode[25] =  MICRO_TILE_MODE(ADDR_SURF_THIN_MICRO_TILING) |
 				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
-				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
+				PIPE_CONFIG(ADDR_SURF_P8_32x32_8x16) |
 				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_1KB) |
+				NUM_BANKS(ADDR_SURF_8_BANK) |
 				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
-				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_4) |
-				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1) |
-				NUM_BANKS(ADDR_SURF_2_BANK);
-		tilemode[30] =  MICRO_TILE_MODE(ADDR_SURF_THIN_MICRO_TILING) |
-				ARRAY_MODE(ARRAY_2D_TILED_THIN1) |
-				PIPE_CONFIG(ADDR_SURF_P4_8x16) |
-				TILE_SPLIT(ADDR_SURF_TILE_SPLIT_2KB) |
-				BANK_WIDTH(ADDR_SURF_BANK_WIDTH_1) |
-				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_2) |
-				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1) |
-				NUM_BANKS(ADDR_SURF_2_BANK);
+				BANK_HEIGHT(ADDR_SURF_BANK_HEIGHT_1) |
+				MACRO_TILE_ASPECT(ADDR_SURF_MACRO_ASPECT_1);
 		for (reg_offset = 0; reg_offset < num_tile_mode_states; reg_offset++)
 			WREG32(mmGB_TILE_MODE0 + reg_offset, tilemode[reg_offset]);
 	} else if (adev->asic_type == CHIP_HAINAN) {
@@ -1352,8 +1363,7 @@ static void gfx_v6_0_raster_config(struct amdgpu_device *adev, u32 *rconf)
 			   (1 << PA_SC_RASTER_CONFIG__PKR_YSEL__SHIFT);
 		break;
 	case CHIP_OLAND:
-		*rconf |= (2 << PA_SC_RASTER_CONFIG__RB_MAP_PKR0__SHIFT) |
-			  (1 << PA_SC_RASTER_CONFIG__RB_YSEL__SHIFT);
+		*rconf |= (1 << PA_SC_RASTER_CONFIG__RB_YSEL__SHIFT);
 		break;
 	case CHIP_HAINAN:
 		*rconf |= 0x0;
@@ -1547,8 +1557,9 @@ static void gfx_v6_0_setup_spi(struct amdgpu_device *adev)
 			data = RREG32(mmSPI_STATIC_THREAD_MGMT_3);
 			active_cu = gfx_v6_0_get_cu_enabled(adev);
 
+			mask = 1;
 			for (k = 0; k < 16; k++) {
-				mask = 1u << k;
+				mask <<= k;
 				if (active_cu & mask) {
 					data &= ~mask;
 					WREG32(mmSPI_STATIC_THREAD_MGMT_3, data);
@@ -1595,12 +1606,6 @@ static void gfx_v6_0_setup_tcc(struct amdgpu_device *adev)
 			       CGTS_TCC_DISABLE, TCC_DISABLE) |
 		 REG_GET_FIELD(RREG32(mmCGTS_USER_TCC_DISABLE),
 			       CGTS_USER_TCC_DISABLE, TCC_DISABLE));
-
-	/* Windows Oland MC channel-map TCC steer quirk (FUN_141af513c) */
-	if (adev->asic_type == CHIP_OLAND &&
-	    RREG32(mmMC_SHARED_CHMAP) == 0x1210 &&
-	    RREG32(mmMC_SHARED_CHREMAP) == 8)
-		WREG32(mmTCP_CHAN_STEER_LO, 0x10);
 
 	/* When no TCC is disabled, the golden registers table already has optimal TCC setup */
 	if (!dis_tcc_mask)
@@ -1898,27 +1903,15 @@ static void gfx_v6_0_ring_emit_fence(struct amdgpu_ring *ring, u64 addr,
 {
 	bool write64bit = flags & AMDGPU_FENCE_FLAG_64BIT;
 	bool int_sel = flags & AMDGPU_FENCE_FLAG_INT;
-	bool writeback = flags & AMDGPU_FENCE_FLAG_TC_WB_ONLY;
-	u32 coher_cntl = PACKET3_TC_ACTION_ENA;
-
-	/*
-	 * GFX6 has no TC writeback-only action bit without invalidating TC L2,
-	 * so TC_ACTION_ENA stays set for L2 writeback. When TC_WB_ONLY is
-	 * requested, keep shader L1/constant/instruction caches intact.
-	 */
-	if (!writeback)
-		coher_cntl |= PACKET3_TCL1_ACTION_ENA |
-			      PACKET3_SH_KCACHE_ACTION_ENA |
-			      PACKET3_SH_ICACHE_ACTION_ENA;
-
-	/* flush read cache over gart (GFX ring only, compute cannot write config regs) */
-	if (ring->funcs->type == AMDGPU_RING_TYPE_GFX) {
-		amdgpu_ring_write(ring, PACKET3(PACKET3_SET_CONFIG_REG, 1));
-		amdgpu_ring_write(ring, (mmCP_COHER_CNTL2 - PACKET3_SET_CONFIG_REG_START));
-		amdgpu_ring_write(ring, 0);
-	}
+	/* flush read cache over gart */
+	amdgpu_ring_write(ring, PACKET3(PACKET3_SET_CONFIG_REG, 1));
+	amdgpu_ring_write(ring, (mmCP_COHER_CNTL2 - PACKET3_SET_CONFIG_REG_START));
+	amdgpu_ring_write(ring, 0);
 	amdgpu_ring_write(ring, PACKET3(PACKET3_SURFACE_SYNC, 3));
-	amdgpu_ring_write(ring, coher_cntl);
+	amdgpu_ring_write(ring, PACKET3_TCL1_ACTION_ENA |
+			  PACKET3_TC_ACTION_ENA |
+			  PACKET3_SH_KCACHE_ACTION_ENA |
+			  PACKET3_SH_ICACHE_ACTION_ENA);
 	amdgpu_ring_write(ring, 0xFFFFFFFF);
 	amdgpu_ring_write(ring, 0);
 	amdgpu_ring_write(ring, 10); /* poll interval */
@@ -2388,7 +2381,7 @@ static int gfx_v6_0_cp_resume(struct amdgpu_device *adev)
 
 static void gfx_v6_0_ring_emit_pipeline_sync(struct amdgpu_ring *ring)
 {
-	int usepfp = (ring->funcs->type == AMDGPU_RING_TYPE_GFX);
+	int usepfp = 1;
 	uint32_t seq = ring->fence_drv.sync_seq;
 	uint64_t addr = ring->fence_drv.gpu_addr;
 
@@ -2403,17 +2396,10 @@ static void gfx_v6_0_ring_emit_pipeline_sync(struct amdgpu_ring *ring)
 	amdgpu_ring_write(ring, 4); /* poll interval */
 }
 
-static void gfx_v6_0_ring_emit_hdp_flush(struct amdgpu_ring *ring)
-{
-	pr_debug_ratelimited("gfx_v6_0: emitting HDP coherency flush on ring %s\n", ring->name);
-	amdgpu_ring_write(ring, PACKET0(mmHDP_MEM_COHERENCY_FLUSH_CNTL, 0));
-	amdgpu_ring_write(ring, 0x1);
-}
-
 static void gfx_v6_0_ring_emit_vm_flush(struct amdgpu_ring *ring,
 					unsigned vmid, uint64_t pd_addr)
 {
-	int usepfp = (ring->funcs->type == AMDGPU_RING_TYPE_GFX);
+	int usepfp = 1;
 
 	amdgpu_gmc_emit_flush_gpu_tlb(ring, vmid, pd_addr);
 
@@ -2427,7 +2413,6 @@ static void gfx_v6_0_ring_emit_vm_flush(struct amdgpu_ring *ring,
 	amdgpu_ring_write(ring, 0); /* mask */
 	amdgpu_ring_write(ring, 0x20); /* poll interval */
 
-	/* compute doesn't have PFP */
 	if (usepfp) {
 		/* sync PFP to ME, otherwise we might get invalid PFP reads */
 		amdgpu_ring_write(ring, PACKET3(PACKET3_PFP_SYNC_ME, 0));
@@ -2456,7 +2441,7 @@ static unsigned int gfx_v6_0_ring_emit_init_cond_exec(struct amdgpu_ring *ring,
 static void gfx_v6_0_ring_emit_wreg(struct amdgpu_ring *ring,
 				    uint32_t reg, uint32_t val)
 {
-	int usepfp = (ring->funcs->type == AMDGPU_RING_TYPE_GFX);
+	int usepfp = 1;
 
 	amdgpu_ring_write(ring, PACKET3(PACKET3_WRITE_DATA, 3));
 	amdgpu_ring_write(ring, (WRITE_DATA_ENGINE_SEL(usepfp) |
@@ -2527,10 +2512,8 @@ static void gfx_v6_0_enable_lbpw(struct amdgpu_device *adev, bool enable)
 	WREG32_FIELD(RLC_LB_CNTL, LOAD_BALANCE_ENABLE, enable ? 1 : 0);
 
 	if (!enable) {
-		mutex_lock(&adev->grbm_idx_mutex);
 		gfx_v6_0_select_se_sh(adev, 0xffffffff, 0xffffffff, 0xffffffff, 0);
 		WREG32(mmSPI_LB_CU_MASK, 0x00ff);
-		mutex_unlock(&adev->grbm_idx_mutex);
 	}
 }
 
@@ -2618,7 +2601,7 @@ static void gfx_v6_0_init_cg(struct amdgpu_device *adev)
 
 static int gfx_v6_0_rlc_resume(struct amdgpu_device *adev)
 {
-	u32 i, lb_cntl, lb_cntr_max, lb_params, rlc_311f, rlc_3122;
+	u32 i;
 	const struct rlc_firmware_header_v1_0 *hdr;
 	const __le32 *fw_data;
 	u32 fw_size;
@@ -2628,24 +2611,14 @@ static int gfx_v6_0_rlc_resume(struct amdgpu_device *adev)
 		return -EINVAL;
 
 	adev->gfx.rlc.funcs->stop(adev);
-
-	lb_cntl = RREG32(mmRLC_LB_CNTL);
-	lb_cntr_max = RREG32(mmRLC_LB_CNTR_MAX);
-	lb_params = RREG32(mmRLC_LB_PARAMS);
-	rlc_311f = RREG32(0x311f);
-	rlc_3122 = RREG32(0x3122);
-
 	adev->gfx.rlc.funcs->reset(adev);
 	gfx_v6_0_init_pg(adev);
 	gfx_v6_0_init_cg(adev);
 
 	WREG32(mmRLC_RL_BASE, 0);
 	WREG32(mmRLC_RL_SIZE, 0);
-	WREG32(mmRLC_LB_PARAMS, lb_params);
-	WREG32(0x311f, rlc_311f);
-	WREG32(0x3122, rlc_3122);
-	WREG32(mmRLC_LB_CNTL, lb_cntl);
-	WREG32(mmRLC_LB_CNTR_MAX, lb_cntr_max ? lb_cntr_max : 0xffffffff);
+	WREG32(mmRLC_LB_CNTL, 0);
+	WREG32(mmRLC_LB_CNTR_MAX, 0xffffffff);
 	WREG32(mmRLC_LB_CNTR_INIT, 0);
 	WREG32(mmRLC_LB_INIT_CU_MASK, 0xffffffff);
 
@@ -3144,27 +3117,10 @@ static void gfx_v6_0_read_wave_sgprs(struct amdgpu_device *adev, uint32_t xcc_id
 		start + SQIND_WAVE_SGPRS_OFFSET, size, dst);
 }
 
-#ifndef SRBM_GFX_CNTL__PIPEID_MASK
-#define SRBM_GFX_CNTL__PIPEID_MASK	0x00000003L
-#define SRBM_GFX_CNTL__PIPEID__SHIFT	0x00000000
-#define SRBM_GFX_CNTL__MEID_MASK	0x0000000cL
-#define SRBM_GFX_CNTL__MEID__SHIFT	0x00000002
-#define SRBM_GFX_CNTL__QUEUEID_MASK	0x00000700L
-#define SRBM_GFX_CNTL__QUEUEID__SHIFT	0x00000008
-#endif
-
 static void gfx_v6_0_select_me_pipe_q(struct amdgpu_device *adev,
 				  u32 me, u32 pipe, u32 q, u32 vm, u32 xcc_id)
 {
-	u32 data = ((pipe << SRBM_GFX_CNTL__PIPEID__SHIFT) &
-		    SRBM_GFX_CNTL__PIPEID_MASK) |
-		   ((me << SRBM_GFX_CNTL__MEID__SHIFT) &
-		    SRBM_GFX_CNTL__MEID_MASK) |
-		   ((vm << SRBM_GFX_CNTL__VMID__SHIFT) &
-		    SRBM_GFX_CNTL__VMID_MASK) |
-		   ((q << SRBM_GFX_CNTL__QUEUEID__SHIFT) &
-		    SRBM_GFX_CNTL__QUEUEID_MASK);
-	WREG32(mmSRBM_GFX_CNTL, data);
+	drm_info(adev_to_drm(adev), "Not implemented\n");
 }
 
 static const struct amdgpu_gfx_funcs gfx_v6_0_gfx_funcs = {
@@ -3209,8 +3165,6 @@ static int gfx_v6_0_sw_init(struct amdgpu_ip_block *ip_block)
 	struct amdgpu_ring *ring;
 	struct amdgpu_device *adev = ip_block->adev;
 	int i, r;
-
-	INIT_DELAYED_WORK(&adev->gfx.idle_work, amdgpu_gfx_profile_idle_work_handler);
 
 	r = amdgpu_irq_add_id(adev, AMDGPU_IRQ_CLIENTID_LEGACY, 181, &adev->gfx.eop_irq);
 	if (r)
@@ -3322,8 +3276,6 @@ static int gfx_v6_0_hw_init(struct amdgpu_ip_block *ip_block)
 static int gfx_v6_0_hw_fini(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
-
-	cancel_delayed_work_sync(&adev->gfx.idle_work);
 
 	gfx_v6_0_cp_enable(adev, false);
 	adev->gfx.rlc.funcs->stop(adev);
@@ -3691,37 +3643,6 @@ static int gfx_v6_0_set_powergating_state(struct amdgpu_ip_block *ip_block,
 	return 0;
 }
 
-static void gfx_v6_0_get_clockgating_state(struct amdgpu_ip_block *ip_block,
-					   u64 *flags)
-{
-	struct amdgpu_device *adev = ip_block->adev;
-	u32 data;
-
-	/* AMD_CG_SUPPORT_GFX_MGCG */
-	data = RREG32(mmRLC_CGTT_MGCG_OVERRIDE);
-	if (!(data & 0x00000003))
-		*flags |= AMD_CG_SUPPORT_GFX_MGCG;
-
-	/* AMD_CG_SUPPORT_GFX_CGCG & CGLS */
-	data = RREG32(mmRLC_CGCG_CGLS_CTRL);
-	if (data & RLC_CGCG_CGLS_CTRL__CGCG_EN_MASK)
-		*flags |= AMD_CG_SUPPORT_GFX_CGCG;
-	if (data & RLC_CGCG_CGLS_CTRL__CGLS_EN_MASK)
-		*flags |= AMD_CG_SUPPORT_GFX_CGLS;
-
-	/* AMD_CG_SUPPORT_GFX_CGTS & CGTS_LS */
-	data = RREG32(mmCGTS_SM_CTRL_REG);
-	if (!(data & CGTS_SM_CTRL_REG__OVERRIDE_MASK))
-		*flags |= AMD_CG_SUPPORT_GFX_CGTS;
-	if (!(data & CGTS_SM_CTRL_REG__LS_OVERRIDE_MASK))
-		*flags |= AMD_CG_SUPPORT_GFX_CGTS_LS;
-
-	/* AMD_CG_SUPPORT_GFX_CP_LS & MGLS */
-	data = RREG32(mmCP_MEM_SLP_CNTL);
-	if (data & CP_MEM_SLP_CNTL__CP_MEM_LS_EN_MASK)
-		*flags |= AMD_CG_SUPPORT_GFX_CP_LS | AMD_CG_SUPPORT_GFX_MGLS;
-}
-
 static void gfx_v6_0_emit_mem_sync(struct amdgpu_ring *ring)
 {
 	amdgpu_ring_write(ring, PACKET3(PACKET3_SURFACE_SYNC, 3));
@@ -3748,7 +3669,6 @@ static const struct amd_ip_funcs gfx_v6_0_ip_funcs = {
 	.wait_for_idle = gfx_v6_0_wait_for_idle,
 	.soft_reset = gfx_v6_0_soft_reset,
 	.set_clockgating_state = gfx_v6_0_set_clockgating_state,
-	.get_clockgating_state = gfx_v6_0_get_clockgating_state,
 	.set_powergating_state = gfx_v6_0_set_powergating_state,
 };
 
@@ -3783,9 +3703,6 @@ static const struct amdgpu_ring_funcs gfx_v6_0_ring_funcs_gfx = {
 	.init_cond_exec = gfx_v6_0_ring_emit_init_cond_exec,
 	.emit_wreg = gfx_v6_0_ring_emit_wreg,
 	.emit_mem_sync = gfx_v6_0_emit_mem_sync,
-	.emit_hdp_flush = gfx_v6_0_ring_emit_hdp_flush,
-	.begin_use = amdgpu_gfx_profile_ring_begin_use,
-	.end_use = amdgpu_gfx_profile_ring_end_use,
 };
 
 static const struct amdgpu_ring_funcs gfx_v6_0_ring_funcs_compute = {
@@ -3800,9 +3717,9 @@ static const struct amdgpu_ring_funcs gfx_v6_0_ring_funcs_compute = {
 		4 + /* gfx_v6_0_ring_emit_init_cond_exec (from amdgpu_vm_flush) */
 		5 + 5 + /* hdp flush / invalidate */
 		7 + /* gfx_v6_0_ring_emit_pipeline_sync */
-		SI_FLUSH_GPU_TLB_NUM_WREG * 5 + 7 + /* gfx_v6_0_ring_emit_vm_flush */
+		SI_FLUSH_GPU_TLB_NUM_WREG * 5 + 7 + 2 + /* gfx_v6_0_ring_emit_vm_flush */
+		14 + 14 + 14 + /* gfx_v6_0_ring_emit_fence x3 for user fence, vm fence */
 		3 * 2 + /* gfx_v6_0_ring_emit_sb x3 (from amdgpu_vm_flush, amdgpu_ib_schedule) */
-		11 + 11 + 11 + /* gfx_v6_0_ring_emit_fence x3 for user fence, vm fence */
 		5, /* SURFACE_SYNC */
 	.emit_ib_size = 4, /* gfx_v6_0_ring_emit_ib */
 	.emit_ib = gfx_v6_0_ring_emit_ib,
@@ -3816,9 +3733,6 @@ static const struct amdgpu_ring_funcs gfx_v6_0_ring_funcs_compute = {
 	.init_cond_exec = gfx_v6_0_ring_emit_init_cond_exec,
 	.emit_wreg = gfx_v6_0_ring_emit_wreg,
 	.emit_mem_sync = gfx_v6_0_emit_mem_sync,
-	.emit_hdp_flush = gfx_v6_0_ring_emit_hdp_flush,
-	.begin_use = amdgpu_gfx_profile_ring_begin_use,
-	.end_use = amdgpu_gfx_profile_ring_end_use,
 };
 
 static void gfx_v6_0_set_ring_funcs(struct amdgpu_device *adev)

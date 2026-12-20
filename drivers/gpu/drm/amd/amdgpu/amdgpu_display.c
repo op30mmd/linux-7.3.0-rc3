@@ -336,8 +336,7 @@ int amdgpu_display_crtc_set_config(struct drm_mode_set *set,
 	/* if we have active crtcs and we don't have a power ref,
 	 * take the current one
 	 */
-	if (active && !adev->have_disp_power_ref &&
-	    adev->pm.rpm_mode != AMDGPU_RUNPM_BACO) {
+	if (active && !adev->have_disp_power_ref) {
 		adev->have_disp_power_ref = true;
 		return ret;
 	}
