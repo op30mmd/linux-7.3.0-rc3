@@ -117,6 +117,19 @@ config GCOV_PROFILE_AMDGPU
 
 	  If unsure, say N.
 
+config DRM_AMDGPU_KUNIT_TEST
+	bool "KUnit tests for amdgpu"
+	depends on DRM_AMDGPU && KUNIT
+	depends on DRM_AMDGPU_SI
+	select DRM_KUNIT_TEST_HELPERS
+	default n
+	help
+	  Enable KUnit tests for amdgpu. The tests currently cover the
+	  Southern Islands (SI) / Oland code paths by driving the real IP
+	  block entry points against a mocked MMIO register file.
+
+	  If unsure, say N.
+
 source "drivers/gpu/drm/amd/acp/Kconfig"
 source "drivers/gpu/drm/amd/display/Kconfig"
 source "drivers/gpu/drm/amd/amdkfd/Kconfig"

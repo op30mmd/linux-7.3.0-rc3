@@ -357,4 +357,6 @@ AMD_GPU_RAS_FULL_PATH := $(FULL_AMD_PATH)/ras
 include $(AMD_GPU_RAS_FULL_PATH)/Makefile
 amdgpu-y += $(AMD_GPU_RAS_FILES)
 
+obj-$(CONFIG_DRM_AMDGPU_KUNIT_TEST) += tests/
+
 obj-$(CONFIG_DRM_AMDGPU)+= amdgpu.o
