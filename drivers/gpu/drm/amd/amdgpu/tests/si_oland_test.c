@@ -10,6 +10,9 @@
  */
 
 #include <kunit/test.h>
+#include <drm/drm_crtc_helper.h>
+#include <drm/drm_modeset_helper_vtables.h>
+#include <drm/drm_modes.h>
 
 #include "amdgpu.h"
 #include "si.h"
@@ -19,6 +22,9 @@
 #include "pptable.h"
 #include "../../pm/powerplay/hwmgr/si_hwmgr.h"
 #include "amdgpu_si_kunit.h"
+
+/* pp_psm.c, not declared in a public header. */
+int psm_init_power_state_table(struct pp_hwmgr *hwmgr);
 
 static void si_oland_set_ip_blocks(struct kunit *test)
 {
@@ -295,6 +301,276 @@ static void si_oland_pp_hw_init(struct kunit *test)
 		if (funcs->hw_init)
 			funcs->hw_init(&adev->ip_blocks[i]);
 	}
+
+	/*
+	 * pp_hw_init() aborts in the middle of the DPM enable sequence when a
+	 * VBIOS-derived table is missing, and its error path frees the
+	 * backend. Run the same sequence manually so the backend state can be
+	 * adjusted between the steps.
+	 */
+	{
+		struct si_hwmgr *si_data;
+		int ret;
+
+		hwmgr->pm_en = true;
+		KUNIT_ASSERT_EQ(test, hwmgr->pptable_func->pptable_init(hwmgr), 0);
+		KUNIT_ASSERT_EQ(test, hwmgr->hwmgr_func->backend_init(hwmgr), 0);
+		KUNIT_ASSERT_EQ(test, psm_init_power_state_table(hwmgr), 0);
+
+		si_data = hwmgr->backend;
+		KUNIT_ASSERT_NOT_NULL(test, si_data);
+		si_data->enable_cac = false;
+
+		/* Oland TDP limits normally come from the VBIOS tables. */
+		adev->pm.dpm.tdp_limit = 32;
+		adev->pm.dpm.near_tdp_limit_adjusted = 28;
+		hwmgr->platform_descriptor.TDPLimit = 32;
+		hwmgr->platform_descriptor.nearTDPLimit = 28;
+		hwmgr->platform_descriptor.nearTDPLimitAdjusted = 28;
+		hwmgr->platform_descriptor.TDPODLimit = 20;
+		si_data->tdp_od_limit = 20;
+
+		ret = hwmgr->hwmgr_func->dynamic_state_management_enable(hwmgr);
+		KUNIT_EXPECT_EQ(test, ret, 0);
+		if (!ret) {
+			u32 tmp = 0;
+			enum BACO_STATE baco = BACO_STATE_IN;
+
+			if (hwmgr->hwmgr_func->get_sclk)
+				hwmgr->hwmgr_func->get_sclk(hwmgr, false);
+			if (hwmgr->hwmgr_func->get_mclk)
+				hwmgr->hwmgr_func->get_mclk(hwmgr, false);
+			if (hwmgr->hwmgr_func->get_fan_control_mode)
+				hwmgr->hwmgr_func->get_fan_control_mode(hwmgr);
+			if (hwmgr->hwmgr_func->get_fan_speed_pwm)
+				hwmgr->hwmgr_func->get_fan_speed_pwm(hwmgr, &tmp);
+			if (hwmgr->hwmgr_func->pre_display_config_changed)
+				hwmgr->hwmgr_func->pre_display_config_changed(hwmgr);
+			if (hwmgr->hwmgr_func->display_config_changed)
+				hwmgr->hwmgr_func->display_config_changed(hwmgr);
+			if (hwmgr->hwmgr_func->notify_smc_display_config_after_ps_adjustment)
+				hwmgr->hwmgr_func->notify_smc_display_config_after_ps_adjustment(hwmgr);
+			if (hwmgr->hwmgr_func->get_asic_baco_state)
+				hwmgr->hwmgr_func->get_asic_baco_state(hwmgr, &baco);
+
+			{
+				struct amd_pp_clocks clocks = {};
+				struct pp_clock_levels_with_latency cl_lat = {};
+				struct pp_clock_levels_with_voltage cl_vol = {};
+
+				if (hwmgr->hwmgr_func->power_state_set) {
+					struct phm_set_power_state_input states = {
+						.pcurrent_state = &hwmgr->boot_ps->hardware,
+						.pnew_state = &hwmgr->boot_ps->hardware,
+					};
+
+					hwmgr->hwmgr_func->power_state_set(hwmgr, &states);
+				}
+				if (hwmgr->hwmgr_func->force_dpm_level) {
+					hwmgr->hwmgr_func->force_dpm_level(hwmgr,
+									  AMD_DPM_FORCED_LEVEL_HIGH);
+					hwmgr->hwmgr_func->force_dpm_level(hwmgr,
+									  AMD_DPM_FORCED_LEVEL_AUTO);
+				}
+				if (hwmgr->hwmgr_func->get_clock_by_type)
+					hwmgr->hwmgr_func->get_clock_by_type(hwmgr,
+									    amd_pp_disp_clock,
+									    &clocks);
+				if (hwmgr->hwmgr_func->get_clock_by_type_with_latency)
+					hwmgr->hwmgr_func->get_clock_by_type_with_latency(hwmgr,
+											 amd_pp_mem_clock,
+											 &cl_lat);
+				if (hwmgr->hwmgr_func->get_clock_by_type_with_voltage)
+					hwmgr->hwmgr_func->get_clock_by_type_with_voltage(hwmgr,
+											 amd_pp_sys_clock,
+											 &cl_vol);
+				if (hwmgr->hwmgr_func->set_fan_speed_pwm)
+					hwmgr->hwmgr_func->set_fan_speed_pwm(hwmgr, 128);
+				if (hwmgr->hwmgr_func->set_max_fan_pwm_output)
+					hwmgr->hwmgr_func->set_max_fan_pwm_output(hwmgr, 255);
+				if (hwmgr->hwmgr_func->reset_fan_speed_to_default)
+					hwmgr->hwmgr_func->reset_fan_speed_to_default(hwmgr);
+				if (hwmgr->hwmgr_func->powergate_uvd) {
+					hwmgr->hwmgr_func->powergate_uvd(hwmgr, true);
+					hwmgr->hwmgr_func->powergate_uvd(hwmgr, false);
+				}
+				if (hwmgr->hwmgr_func->powergate_vce) {
+					hwmgr->hwmgr_func->powergate_vce(hwmgr, true);
+					hwmgr->hwmgr_func->powergate_vce(hwmgr, false);
+				}
+				if (hwmgr->hwmgr_func->disable_clock_power_gating)
+					hwmgr->hwmgr_func->disable_clock_power_gating(hwmgr);
+				if (hwmgr->hwmgr_func->set_cpu_power_state)
+					hwmgr->hwmgr_func->set_cpu_power_state(hwmgr);
+				if (hwmgr->hwmgr_func->store_cc6_data)
+					hwmgr->hwmgr_func->store_cc6_data(hwmgr, 50,
+									 false, false, false);
+				if (hwmgr->hwmgr_func->check_smc_update_required_for_display_configuration)
+					hwmgr->hwmgr_func->check_smc_update_required_for_display_configuration(hwmgr);
+			}
+
+			/* Suspend/resume the SMC block while DPM is active. */
+			for (i = 0; i < adev->num_ip_blocks; i++) {
+				const struct amd_ip_funcs *f =
+					adev->ip_blocks[i].version->funcs;
+
+				if (adev->ip_blocks[i].version->type !=
+				    AMD_IP_BLOCK_TYPE_SMC)
+					continue;
+				if (f->suspend)
+					f->suspend(&adev->ip_blocks[i]);
+				if (f->resume)
+					f->resume(&adev->ip_blocks[i]);
+			}
+
+			hwmgr->hwmgr_func->dynamic_state_management_disable(hwmgr);
+			hwmgr->hwmgr_func->backend_fini(hwmgr);
+		}
+	}
+}
+
+static void si_oland_legacy_dpm(struct kunit *test)
+{
+	struct si_kunit_ctx ctx;
+	struct amdgpu_device *adev;
+	unsigned int i;
+	int saved = amdgpu_si_powerplay;
+
+	/* Force the legacy si_dpm backend instead of PowerPlay. */
+	amdgpu_si_powerplay = 0;
+	adev = si_kunit_adev_init(test, &ctx, CHIP_OLAND);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, adev);
+	KUNIT_ASSERT_EQ(test, si_set_ip_blocks(adev), 0);
+
+	adev->pm.dpm_enabled = true;
+
+	/*
+	 * Legacy si_dpm_init() re-parses the PowerPlay table through the ATOM
+	 * data table interface, so publish the same synthetic table there.
+	 */
+	si_kunit_build_pp_table();
+	{
+		void *pp_table = si_kunit_atom_table(&ctx,
+						     GetIndexIntoMasterTable(DATA, PowerPlayInfo),
+						     SI_KUNIT_PP_TABLE_SIZE);
+
+		KUNIT_ASSERT_NOT_NULL(test, pp_table);
+		memcpy(pp_table, si_kunit_pp_table_buf, SI_KUNIT_PP_TABLE_SIZE);
+	}
+
+	for (i = 0; i < adev->num_ip_blocks; i++) {
+		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
+
+		if (funcs->early_init)
+			funcs->early_init(&adev->ip_blocks[i]);
+	}
+	for (i = 0; i < adev->num_ip_blocks; i++) {
+		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
+
+		if (funcs->late_init)
+			funcs->late_init(&adev->ip_blocks[i]);
+	}
+	for (i = 0; i < adev->num_ip_blocks; i++) {
+		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
+
+		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_DCE)
+			continue;
+		if (funcs->sw_init)
+			funcs->sw_init(&adev->ip_blocks[i]);
+		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC)
+			KUNIT_ASSERT_EQ(test, amdgpu_wb_init(adev), 0);
+	}
+
+	si_kunit_fake_rings(test, adev);
+
+	for (i = 0; i < adev->num_ip_blocks; i++) {
+		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
+
+		if (adev->ip_blocks[i].version->type != AMD_IP_BLOCK_TYPE_SMC)
+			continue;
+		if (funcs->hw_init)
+			funcs->hw_init(&adev->ip_blocks[i]);
+	}
+	for (i = 0; i < adev->num_ip_blocks; i++) {
+		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
+
+		if (adev->ip_blocks[i].version->type != AMD_IP_BLOCK_TYPE_SMC)
+			continue;
+		if (funcs->suspend)
+			funcs->suspend(&adev->ip_blocks[i]);
+		if (funcs->resume)
+			funcs->resume(&adev->ip_blocks[i]);
+		if (funcs->hw_fini)
+			funcs->hw_fini(&adev->ip_blocks[i]);
+	}
+
+	amdgpu_si_powerplay = saved;
+}
+
+static void si_oland_dce_crtc(struct kunit *test)
+{
+	struct si_kunit_ctx ctx;
+	struct amdgpu_device *adev;
+	struct drm_display_mode mode = {
+		.clock = 25175,
+		.hdisplay = 640, .hsync_start = 656, .hsync_end = 752, .htotal = 800,
+		.vdisplay = 480, .vsync_start = 490, .vsync_end = 492, .vtotal = 525,
+	};
+	struct drm_display_mode adjusted = mode;
+	unsigned int i;
+
+	adev = si_kunit_adev_init(test, &ctx, CHIP_OLAND);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, adev);
+	KUNIT_ASSERT_EQ(test, si_set_ip_blocks(adev), 0);
+
+	adev->pm.dpm_enabled = false;
+
+	for (i = 0; i < adev->num_ip_blocks; i++) {
+		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
+
+		if (funcs->early_init)
+			funcs->early_init(&adev->ip_blocks[i]);
+	}
+	for (i = 0; i < adev->num_ip_blocks; i++) {
+		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
+
+		if (funcs->late_init)
+			funcs->late_init(&adev->ip_blocks[i]);
+	}
+	for (i = 0; i < adev->num_ip_blocks; i++) {
+		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
+
+		if (funcs->sw_init)
+			funcs->sw_init(&adev->ip_blocks[i]);
+		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC)
+			KUNIT_ASSERT_EQ(test, amdgpu_wb_init(adev), 0);
+	}
+
+	drm_mode_set_name(&mode);
+
+	for (i = 0; i < adev->mode_info.num_crtc; i++) {
+		struct amdgpu_crtc *acrtc = adev->mode_info.crtcs[i];
+		struct drm_crtc *crtc;
+		const struct drm_crtc_helper_funcs *helper;
+
+		KUNIT_ASSERT_NOT_NULL(test, acrtc);
+		crtc = &acrtc->base;
+		helper = crtc->helper_private;
+		KUNIT_ASSERT_NOT_NULL(test, helper);
+
+		if (helper->mode_fixup)
+			helper->mode_fixup(crtc, &mode, &adjusted);
+		if (helper->mode_set)
+			helper->mode_set(crtc, &mode, &adjusted, 0, 0, NULL);
+		if (helper->prepare)
+			helper->prepare(crtc);
+		if (helper->commit)
+			helper->commit(crtc);
+		if (helper->dpms) {
+			helper->dpms(crtc, DRM_MODE_DPMS_ON);
+			helper->dpms(crtc, DRM_MODE_DPMS_OFF);
+		}
+	}
 }
 
 static struct kunit_case si_oland_cases[] = {
@@ -303,6 +579,8 @@ static struct kunit_case si_oland_cases[] = {
 	KUNIT_CASE(si_oland_ip_early_late_sw_init),
 	KUNIT_CASE(si_oland_ip_hw_init),
 	KUNIT_CASE(si_oland_pp_hw_init),
+	KUNIT_CASE(si_oland_legacy_dpm),
+	KUNIT_CASE(si_oland_dce_crtc),
 	{}
 };
 

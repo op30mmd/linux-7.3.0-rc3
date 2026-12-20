@@ -163,6 +163,33 @@ static void si_kunit_free_host_bridge(void *host)
 
 #define SI_KUNIT_ATOM_BIOS_SIZE		SZ_64K
 #define SI_KUNIT_ATOM_DATA_TABLE	0x100
+#define SI_KUNIT_ATOM_CMD_TABLE		0x200
+#define SI_KUNIT_ATOM_CMD_ENTRIES	128
+#define SI_KUNIT_ATOM_CMD_BLOB		0x400
+
+/*
+ * Every ATOM command index resolves to a table containing only an
+ * end-of-table opcode. The interpreter then returns success without doing
+ * anything, which lets callers that would otherwise need real VBIOS
+ * command tables run to completion.
+ */
+static void si_kunit_atom_cmd_table(struct si_kunit_ctx *ctx)
+{
+	u16 *mct = (u16 *)(ctx->atom_bios + SI_KUNIT_ATOM_CMD_TABLE + 4);
+	u8 *blob = ctx->atom_bios + SI_KUNIT_ATOM_CMD_BLOB;
+	unsigned int i;
+
+	ctx->atom->cmd_table = SI_KUNIT_ATOM_CMD_TABLE;
+	for (i = 0; i < SI_KUNIT_ATOM_CMD_ENTRIES; i++)
+		mct[i] = SI_KUNIT_ATOM_CMD_BLOB;
+
+	*(u16 *)(blob + ATOM_CT_SIZE_PTR) = 1;
+	blob[2] = 1;	/* table format revision */
+	blob[3] = 5;	/* table content revision (SI) */
+	blob[ATOM_CT_WS_PTR] = 0;
+	blob[ATOM_CT_PS_PTR] = 0;
+	blob[ATOM_CT_CODE_PTR] = ATOM_OP_EOT;
+}
 
 /*
  * Add a data table to the synthetic ATOM context. Returns a zeroed buffer
@@ -255,6 +282,29 @@ struct amdgpu_device *si_kunit_adev_init(struct kunit *test,
 	si_kunit_smc_addr = 0;
 	si_kunit_smc_auto_incr = false;
 	si_kunit_smc_sram[SI_KUNIT_SMC_FW_HEADER / sizeof(u32)] = 0x00010000;
+	/*
+	 * Firmware header table offsets (relative to the header at 0x10000).
+	 * They must be non-zero, below SI_SMC_RAM_END (0x20000) and leave
+	 * room for the tables the driver uploads.
+	 */
+	{
+		static const struct { u16 off; u32 val; } hdr[] = {
+			{ 0x0c, 0x11000 },	/* softRegisters */
+			{ 0x10, 0x12000 },	/* stateTable */
+			{ 0x14, 0x13000 },	/* fanTable */
+			{ 0x18, 0x14000 },	/* CacConfigTable */
+			{ 0x24, 0x15000 },	/* mcRegisterTable */
+			{ 0x30, 0x16000 },	/* mcArbDramAutoRefreshTable */
+			{ 0x38, 0x17000 },	/* spllTable */
+			{ 0x40, 0x18000 },	/* DteConfiguration */
+			{ 0x48, 0x19000 },	/* PAPMParameters */
+		};
+		unsigned int i;
+
+		for (i = 0; i < ARRAY_SIZE(hdr); i++)
+			si_kunit_smc_sram[(SI_KUNIT_SMC_FW_HEADER + hdr[i].off) /
+					  sizeof(u32)] = hdr[i].val;
+	}
 	/* SMC starts held in reset with its clock disabled. */
 	si_kunit_smc_syscon[0] = 1;	/* SYSCON_RESET_CNTL.RST_REG */
 	si_kunit_smc_syscon[1] = 1;	/* SYSCON_CLOCK_CNTL_0.CK_DISABLE */
@@ -305,8 +355,9 @@ struct amdgpu_device *si_kunit_adev_init(struct kunit *test,
 	ctx->atom->bios = ctx->atom_bios;
 	ctx->atom->bios_size = SI_KUNIT_ATOM_BIOS_SIZE;
 	ctx->atom->data_table = SI_KUNIT_ATOM_DATA_TABLE;
-	ctx->atom_next = SI_KUNIT_ATOM_DATA_TABLE + 0x100;
+	ctx->atom_next = SI_KUNIT_ATOM_CMD_BLOB + 0x20;
 	adev->mode_info.atom_context = ctx->atom;
+	si_kunit_atom_cmd_table(ctx);
 
 	adev->asic_type = chip;
 	adev->family = AMDGPU_FAMILY_SI;
@@ -316,6 +367,10 @@ struct amdgpu_device *si_kunit_adev_init(struct kunit *test,
 	adev->gmc.mc_vram_size = SZ_2G;
 	adev->gmc.real_vram_size = SZ_2G;
 	adev->gmc.visible_vram_size = SZ_256M;
+
+	/* Standard SI reference clocks (10 kHz units); normally from ATOM. */
+	adev->clock.spll.reference_freq = 10000;
+	adev->clock.mpll.reference_freq = 10000;
 
 	return adev;
 }
