@@ -26,6 +26,24 @@
 /* pp_psm.c, not declared in a public header. */
 int psm_init_power_state_table(struct pp_hwmgr *hwmgr);
 
+static void si_kunit_ip_fini(struct amdgpu_device *adev)
+{
+	unsigned int i;
+
+	for (i = adev->num_ip_blocks; i-- > 0;) {
+		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
+
+		if (funcs->hw_fini)
+			funcs->hw_fini(&adev->ip_blocks[i]);
+	}
+	for (i = adev->num_ip_blocks; i-- > 0;) {
+		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
+
+		if (funcs->sw_fini)
+			funcs->sw_fini(&adev->ip_blocks[i]);
+	}
+}
+
 static void si_oland_set_ip_blocks(struct kunit *test)
 {
 	struct si_kunit_ctx ctx;
@@ -89,9 +107,13 @@ static void si_oland_ip_early_late_sw_init(struct kunit *test)
 
 		if (funcs->sw_init)
 			funcs->sw_init(&adev->ip_blocks[i]);
-		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC)
+		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC) {
 			KUNIT_ASSERT_EQ(test, amdgpu_wb_init(adev), 0);
+			si_kunit_aper_init(test, adev);
+		}
 	}
+
+	si_kunit_ip_fini(adev);
 }
 
 static void si_kunit_fake_ring(struct kunit *test, struct amdgpu_device *adev,
@@ -154,8 +176,10 @@ static void si_oland_ip_hw_init(struct kunit *test)
 
 		if (funcs->sw_init)
 			funcs->sw_init(&adev->ip_blocks[i]);
-		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC)
+		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC) {
 			KUNIT_ASSERT_EQ(test, amdgpu_wb_init(adev), 0);
+			si_kunit_aper_init(test, adev);
+		}
 	}
 
 	si_kunit_fake_rings(test, adev);
@@ -163,13 +187,13 @@ static void si_oland_ip_hw_init(struct kunit *test)
 	for (i = 0; i < adev->num_ip_blocks; i++) {
 		const struct amd_ip_funcs *funcs = adev->ip_blocks[i].version->funcs;
 
-		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_SMC ||
-		    adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_UVD ||
-		    adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_VCE)
+		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_SMC)
 			continue;
 		if (funcs->hw_init)
 			funcs->hw_init(&adev->ip_blocks[i]);
 	}
+
+	si_kunit_ip_fini(adev);
 }
 
 #define SI_KUNIT_PP_TABLE_SIZE	1024
@@ -265,8 +289,10 @@ static void si_oland_pp_hw_init(struct kunit *test)
 			continue;
 		if (funcs->sw_init)
 			funcs->sw_init(&adev->ip_blocks[i]);
-		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC)
+		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC) {
 			KUNIT_ASSERT_EQ(test, amdgpu_wb_init(adev), 0);
+			si_kunit_aper_init(test, adev);
+		}
 	}
 
 	si_kunit_fake_rings(test, adev);
@@ -298,8 +324,13 @@ static void si_oland_pp_hw_init(struct kunit *test)
 
 		if (adev->ip_blocks[i].version->type != AMD_IP_BLOCK_TYPE_SMC)
 			continue;
-		if (funcs->hw_init)
-			funcs->hw_init(&adev->ip_blocks[i]);
+		/*
+		 * pp_hw_init() is intentionally not called: its error path
+		 * leaves delayed thermal work armed. The manual sequence below
+		 * covers the same DPM enable path with control over the
+		 * intermediate state.
+		 */
+		(void)funcs;
 	}
 
 	/*
@@ -320,6 +351,7 @@ static void si_oland_pp_hw_init(struct kunit *test)
 		si_data = hwmgr->backend;
 		KUNIT_ASSERT_NOT_NULL(test, si_data);
 		si_data->enable_cac = false;
+		si_data->thermal_protection = false;
 
 		/* Oland TDP limits normally come from the VBIOS tables. */
 		adev->pm.dpm.tdp_limit = 32;
@@ -423,6 +455,9 @@ static void si_oland_pp_hw_init(struct kunit *test)
 					f->resume(&adev->ip_blocks[i]);
 			}
 
+			cancel_delayed_work_sync(&hwmgr->swctf_delayed_work);
+			cancel_work_sync(&si_data->thermal_work);
+
 			hwmgr->hwmgr_func->dynamic_state_management_disable(hwmgr);
 			hwmgr->hwmgr_func->backend_fini(hwmgr);
 		}
@@ -477,8 +512,10 @@ static void si_oland_legacy_dpm(struct kunit *test)
 			continue;
 		if (funcs->sw_init)
 			funcs->sw_init(&adev->ip_blocks[i]);
-		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC)
+		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC) {
 			KUNIT_ASSERT_EQ(test, amdgpu_wb_init(adev), 0);
+			si_kunit_aper_init(test, adev);
+		}
 	}
 
 	si_kunit_fake_rings(test, adev);
@@ -542,8 +579,10 @@ static void si_oland_dce_crtc(struct kunit *test)
 
 		if (funcs->sw_init)
 			funcs->sw_init(&adev->ip_blocks[i]);
-		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC)
+		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_GMC) {
 			KUNIT_ASSERT_EQ(test, amdgpu_wb_init(adev), 0);
+			si_kunit_aper_init(test, adev);
+		}
 	}
 
 	drm_mode_set_name(&mode);

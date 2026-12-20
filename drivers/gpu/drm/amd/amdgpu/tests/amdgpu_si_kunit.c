@@ -15,6 +15,7 @@ int drm_gem_init(struct drm_device *dev);
 
 #include "amdgpu.h"
 #include "atom.h"
+#include "amdgpu_reset.h"
 #include "bif/bif_3_0_d.h"
 #include "gmc/gmc_6_0_d.h"
 #include "smu/smu_6_0_d.h"
@@ -136,7 +137,72 @@ static struct resource si_kunit_mmio_res = {
 	.flags = IORESOURCE_MEM,
 };
 
+/*
+ * Emulated VRAM aperture (BAR0). Only the address space is registered;
+ * accesses are discarded, which is enough for the driver to map VRAM
+ * buffer objects for CPU access.
+ */
+#define SI_KUNIT_APER_BASE	0xe0000000UL
+#define SI_KUNIT_APER_SIZE	SZ_64M
+
+static unsigned long si_kunit_aper_read(void *priv, unsigned int offset,
+					int size)
+{
+	return 0;
+}
+
+static void si_kunit_aper_write(void *priv, unsigned int offset, int size,
+				unsigned long val)
+{
+}
+
+static void si_kunit_aper_set(void *priv, unsigned int offset, u8 value,
+			      int size)
+{
+}
+
+static void si_kunit_aper_copy_from(void *priv, void *buffer,
+				    unsigned int offset, int size)
+{
+	memset(buffer, 0, size);
+}
+
+static void si_kunit_aper_copy_to(void *priv, unsigned int offset,
+				  const void *buffer, int size)
+{
+}
+
+static const struct logic_iomem_ops si_kunit_aper_ops = {
+	.read = si_kunit_aper_read,
+	.write = si_kunit_aper_write,
+	.set = si_kunit_aper_set,
+	.copy_from = si_kunit_aper_copy_from,
+	.copy_to = si_kunit_aper_copy_to,
+};
+
+static long si_kunit_aper_map(unsigned long offset, size_t size,
+			      const struct logic_iomem_ops **ops,
+			      void **priv)
+{
+	*ops = &si_kunit_aper_ops;
+	*priv = NULL;
+	return 0;
+}
+
+static const struct logic_iomem_region_ops si_kunit_aper_region_ops = {
+	.map = si_kunit_aper_map,
+};
+
+static struct resource si_kunit_aper_res = {
+	.name = "si-kunit-aperture",
+	.start = SI_KUNIT_APER_BASE,
+	.end = SI_KUNIT_APER_BASE + SI_KUNIT_APER_SIZE - 1,
+	.flags = IORESOURCE_MEM,
+};
+
 static bool si_kunit_iomem_registered;
+
+static resource_size_t si_kunit_aper_base;
 
 static int si_kunit_pci_read(struct pci_bus *bus, unsigned int devfn,
 			     int where, int size, u32 *val)
@@ -213,12 +279,29 @@ void *si_kunit_atom_table(struct si_kunit_ctx *ctx, int index, size_t size)
 
 static void si_kunit_iomem_setup(struct kunit *test)
 {
+	static const resource_size_t candidates[] = {
+		0x8000000000ULL, 0x4000000000ULL, 0x1000000000ULL,
+		SI_KUNIT_APER_BASE,
+	};
 	int ret;
+	unsigned int i;
 
 	if (si_kunit_iomem_registered)
 		return;
 
 	ret = logic_iomem_add_region(&si_kunit_mmio_res, &si_kunit_region_ops);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+
+	for (i = 0; i < ARRAY_SIZE(candidates); i++) {
+		si_kunit_aper_res.start = candidates[i];
+		si_kunit_aper_res.end = candidates[i] + SI_KUNIT_APER_SIZE - 1;
+		ret = logic_iomem_add_region(&si_kunit_aper_res,
+					     &si_kunit_aper_region_ops);
+		if (!ret) {
+			si_kunit_aper_base = candidates[i];
+			break;
+		}
+	}
 	KUNIT_ASSERT_EQ(test, ret, 0);
 	si_kunit_iomem_registered = true;
 }
@@ -266,7 +349,7 @@ struct amdgpu_device *si_kunit_adev_init(struct kunit *test,
 
 	/* Plausible Oland register defaults: 2 GiB VRAM, 2 memory channels. */
 	memset(si_kunit_regfile, 0, sizeof(si_kunit_regfile));
-	ctx->regs[mmCONFIG_MEMSIZE] = 2048;
+	ctx->regs[mmCONFIG_MEMSIZE] = 64;
 	ctx->regs[mmMC_SHARED_CHMAP] = 0x1;
 	ctx->regs[mmMC_ARB_RAMCFG] = 0x0;
 	ctx->regs[mmMC_SEQ_MISC0] = 0x0;
@@ -339,8 +422,8 @@ struct amdgpu_device *si_kunit_adev_init(struct kunit *test,
 	/* BAR0 covers VRAM so the driver skips PCIe BAR resizing. */
 	ctx->pdev->resource[0] = (struct resource) {
 		.name = "si-kunit-BAR0",
-		.start = 0,
-		.end = adev->gmc.real_vram_size - 1,
+		.start = si_kunit_aper_base,
+		.end = si_kunit_aper_base + SI_KUNIT_APER_SIZE - 1,
 		.flags = IORESOURCE_MEM,
 	};
 
@@ -359,6 +442,14 @@ struct amdgpu_device *si_kunit_adev_init(struct kunit *test,
 	adev->mode_info.atom_context = ctx->atom;
 	si_kunit_atom_cmd_table(ctx);
 
+	ctx->reset_domain = kunit_kzalloc(test, sizeof(*ctx->reset_domain),
+					  GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ctx->reset_domain);
+	kref_init(&ctx->reset_domain->refcount);
+	init_rwsem(&ctx->reset_domain->sem);
+	atomic_set(&ctx->reset_domain->in_gpu_reset, 0);
+	adev->reset_domain = ctx->reset_domain;
+
 	adev->asic_type = chip;
 	adev->family = AMDGPU_FAMILY_SI;
 	adev->flags = 0;
@@ -373,6 +464,30 @@ struct amdgpu_device *si_kunit_adev_init(struct kunit *test,
 	adev->clock.mpll.reference_freq = 10000;
 
 	return adev;
+}
+
+static void si_kunit_vfree_action(void *ptr)
+{
+	vfree(ptr);
+}
+
+/*
+ * Replace the mapped VRAM aperture with ordinary memory. The driver's
+ * contiguous VRAM buffer objects are then CPU-mapped into real memory
+ * instead of a UML logic_iomem token, which only readl()/writel() can
+ * dereference.
+ */
+void si_kunit_aper_init(struct kunit *test, struct amdgpu_device *adev)
+{
+	if (adev->mman.aper_base_kaddr)
+		iounmap(adev->mman.aper_base_kaddr);
+
+	adev->mman.aper_base_kaddr = vzalloc(adev->gmc.visible_vram_size);
+	KUNIT_ASSERT_NOT_NULL(test, adev->mman.aper_base_kaddr);
+	KUNIT_ASSERT_EQ(test,
+			kunit_add_action(test, si_kunit_vfree_action,
+					 adev->mman.aper_base_kaddr),
+			0);
 }
 
 void si_kunit_reg_write(struct si_kunit_ctx *ctx, u32 reg, u32 val)

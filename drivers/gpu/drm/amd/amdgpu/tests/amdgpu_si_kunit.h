@@ -27,6 +27,7 @@ struct si_kunit_ctx {
 	struct pci_bus *bus;
 	struct pci_host_bridge *host;
 	struct atom_context *atom;
+	struct amdgpu_reset_domain *reset_domain;
 	u8 *atom_bios;
 	unsigned int atom_next;
 	u32 *regs;
@@ -37,6 +38,7 @@ struct amdgpu_device *si_kunit_adev_init(struct kunit *test,
 					struct si_kunit_ctx *ctx,
 					enum amd_asic_type chip);
 void *si_kunit_atom_table(struct si_kunit_ctx *ctx, int index, size_t size);
+void si_kunit_aper_init(struct kunit *test, struct amdgpu_device *adev);
 void si_kunit_reg_write(struct si_kunit_ctx *ctx, u32 reg, u32 val);
 u32 si_kunit_reg_read(struct si_kunit_ctx *ctx, u32 reg);
 
