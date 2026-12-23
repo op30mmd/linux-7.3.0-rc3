@@ -221,6 +221,16 @@ void amdgpu_irq_disable_all(struct amdgpu_device *adev)
 	spin_unlock_irqrestore(&adev->irq.lock, irqflags);
 }
 
+/* dev->power.usage_count only exists with CONFIG_PM. */
+static inline bool amdgpu_irq_pm_in_use(struct drm_device *dev)
+{
+#ifdef CONFIG_PM
+	return atomic_read(&dev->dev->power.usage_count) != 0;
+#else
+	return false;
+#endif
+}
+
 /**
  * amdgpu_irq_handler - IRQ handler
  *
@@ -239,7 +249,7 @@ static irqreturn_t amdgpu_irq_handler(int irq, void *arg)
 	irqreturn_t ret;
 
 	ret = amdgpu_ih_process(adev, &adev->irq.ih);
-	if (ret == IRQ_HANDLED && atomic_read(&dev->dev->power.usage_count))
+	if (ret == IRQ_HANDLED && amdgpu_irq_pm_in_use(dev))
 		pm_runtime_mark_last_busy(dev->dev);
 
 	amdgpu_ras_interrupt_fatal_error_handler(adev);

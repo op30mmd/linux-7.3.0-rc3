@@ -504,8 +504,13 @@ static int si_load_smc_ucode(struct pp_hwmgr *hwmgr, uint32_t limit)
 	if (ret)
 		return ret;
 
-	hwmgr->is_kicker = info.is_kicker;
+	/* cgs only fills is_kicker while it loads the image; a later upload
+	 * (resume) must not clear what the first one found, and has to set
+	 * the strap bit again because the register is reset with the GPU.
+	 */
 	if (info.is_kicker)
+		hwmgr->is_kicker = true;
+	if (hwmgr->is_kicker)
 		cgs_write_register(hwmgr->device, mmCC_DRM_ID_STRAPS,
 			(cgs_read_register(hwmgr->device, mmCC_DRM_ID_STRAPS) & ~0x100U) | 0x100U);
 	hwmgr->smu_version = info.version;
@@ -2690,8 +2695,11 @@ static int si_convert_power_state_to_smc(struct pp_hwmgr *hwmgr,
 	si_populate_smc_sp(hwmgr, state, smc_state);
 
 	ret = si_populate_power_containment_values(hwmgr, state, smc_state);
-	if (ret)
-		pr_warn("si: failed to populate power containment values (%d)\n", ret);
+	if (ret) {
+		pr_warn("si: failed to populate power containment values (%d), disabling containment\n",
+			ret);
+		data->enable_power_containment = false;
+	}
 
 	ret = si_populate_sq_ramping_values(hwmgr, state, smc_state);
 	if (ret)
@@ -2760,13 +2768,16 @@ int si_smc_upload_baco_state(struct pp_hwmgr *hwmgr)
 {
 	struct si_hwmgr *data = hwmgr->backend;
 	struct si_smumgr *smu_data = hwmgr->smu_backend;
-	SISLANDS_SMC_STATETABLE *table = &smu_data->smc_statetable;
-	uint32_t addr = smu_data->state_table_start +
-			offsetof(SISLANDS_SMC_STATETABLE, initialState);
+	SISLANDS_SMC_STATETABLE *table;
+	uint32_t addr;
 	int ret;
 
 	if (!data || !smu_data || smu_data->state_table_start == 0)
 		return -EINVAL;
+
+	table = &smu_data->smc_statetable;
+	addr = smu_data->state_table_start +
+	       offsetof(SISLANDS_SMC_STATETABLE, initialState);
 
 	if (data->baco_ps.performance_level_count == 0)
 		return -EINVAL;

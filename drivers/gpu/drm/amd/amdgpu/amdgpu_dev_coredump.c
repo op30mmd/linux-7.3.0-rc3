@@ -23,6 +23,7 @@
  */
 
 #include <linux/devcoredump.h>
+#include <linux/io.h>
 #include <linux/utsname.h>
 #include <drm/drm_exec.h>
 #include "amdgpu_dev_coredump.h"
@@ -334,7 +335,11 @@ amdgpu_devcoredump_print_ibs(struct drm_printer *p,
 
 			kptr = ttm_kmap_obj_virtual(&map, &is_iomem);
 			kptr += offset;
-			memcpy(ib_content, kptr, ib_bytes);
+			if (is_iomem)
+				memcpy_fromio(ib_content, (const void __iomem *)kptr,
+					      ib_bytes);
+			else
+				memcpy(ib_content, kptr, ib_bytes);
 
 			ttm_bo_kunmap(&map);
 			emit_content = true;

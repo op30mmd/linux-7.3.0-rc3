@@ -426,7 +426,7 @@ void dcn50_update_mpcc_sequence(struct dc *dc,
 {
 	struct hubp *hubp = pipe_ctx->plane_res.hubp;
 	struct mpcc_blnd_cfg blnd_cfg = {0};
-	bool per_pixel_alpha = pipe_ctx->plane_state->per_pixel_alpha;
+	bool per_pixel_alpha;
 	int mpcc_id;
 	struct mpcc *new_mpcc;
 	struct mpc *mpc = dc->res_pool->mpc;
@@ -434,6 +434,8 @@ void dcn50_update_mpcc_sequence(struct dc *dc,
 
 	if (!hubp || !pipe_ctx->plane_state)
 		return;
+
+	per_pixel_alpha = pipe_ctx->plane_state->per_pixel_alpha;
 
 	/* Initialize blend configuration */
 	blnd_cfg.overlap_only = false;

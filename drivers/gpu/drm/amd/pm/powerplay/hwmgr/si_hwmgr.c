@@ -61,6 +61,7 @@
 #include <linux/hrtimer.h>
 #include <linux/seq_file.h>
 #include <linux/module.h>
+#include <linux/pm_runtime.h>
 #include <drm/amdgpu_drm.h>
 #include <drm/amd_asic_type.h>
 #include "amdgpu.h"
@@ -541,22 +542,22 @@ static void si_gpu_reset_work(struct work_struct *work);
 
 static int si_hwmgr_backend_fini(struct pp_hwmgr *hwmgr)
 {
-	si_smc_debugfs_remove(hwmgr);
-	kfree(hwmgr->dyn_state.vddc_dependency_on_display_clock);
-	hwmgr->dyn_state.vddc_dependency_on_display_clock = NULL;
+	struct si_hwmgr *data = hwmgr->backend;
 
-	if (hwmgr->backend) {
-		struct si_hwmgr *data = hwmgr->backend;
-
-		/* A GPU-reset recovery may be queued or running; wait it out
-		 * before freeing the backend that owns its work struct.
+	if (data) {
+		si_smc_debugfs_remove(hwmgr);
+		/* The thermal work can queue the reset work again, so stop
+		 * it first; then wait out any reset recovery before freeing
+		 * the backend that owns both work structs.
 		 */
-		cancel_work_sync(&data->gpu_reset_work);
 		cancel_work_sync(&data->thermal_work);
+		cancel_work_sync(&data->gpu_reset_work);
 		si_busy_stop(hwmgr);
 		kfree(data->pristine_ps);
+		si_smc_lock_fini(hwmgr);
 	}
-	si_smc_lock_fini(hwmgr);
+	kfree(hwmgr->dyn_state.vddc_dependency_on_display_clock);
+	hwmgr->dyn_state.vddc_dependency_on_display_clock = NULL;
 	kfree(hwmgr->backend);
 	hwmgr->backend = NULL;
 	return 0;
@@ -1508,13 +1509,26 @@ static void si_reseed_request_state(struct pp_hwmgr *hwmgr,
 	if (adev->pm.dpm.uvd_active && hwmgr->uvd_ps) {
 		src = ((unsigned long)hwmgr->uvd_ps - (unsigned long)hwmgr->ps) /
 		      hwmgr->ps_size;
-	} else {
-		for (i = 0; i < hwmgr->num_ps; i++) {
-			state = data->pristine_ps + (size_t)i * hwmgr->ps_size;
-			if (state->id == request->id) {
-				src = i;
-				break;
-			}
+		if (src >= hwmgr->num_ps)
+			return;
+
+		/* Replace only the hardware part: the id and ui_label of the
+		 * user state must survive, or the performance entry stops
+		 * existing (see si_apply_thermal_state()).
+		 */
+		memcpy((uint8_t *)request + offsetof(struct pp_power_state, hardware),
+		       (const uint8_t *)data->pristine_ps +
+			       (size_t)src * hwmgr->ps_size +
+			       offsetof(struct pp_power_state, hardware),
+		       hwmgr->ps_size - offsetof(struct pp_power_state, hardware));
+		return;
+	}
+
+	for (i = 0; i < hwmgr->num_ps; i++) {
+		state = data->pristine_ps + (size_t)i * hwmgr->ps_size;
+		if (state->id == request->id) {
+			src = i;
+			break;
 		}
 	}
 	if (src >= hwmgr->num_ps)
@@ -2487,6 +2501,7 @@ static void si_wait_pin_unpin_spacing(struct pp_hwmgr *hwmgr)
 
 static int si_enable_dpm_tasks_locked(struct pp_hwmgr *hwmgr);
 static int si_notify_smc_display_change(struct pp_hwmgr *hwmgr, bool has_display);
+static int si_set_sw_state(struct pp_hwmgr *hwmgr);
 static void si_gpu_reset_work(struct work_struct *work);
 static void si_schedule_gpu_reset(struct pp_hwmgr *hwmgr);
 
@@ -2786,8 +2801,21 @@ retry:
 	 * signature (header unreadable): a bare timeout with live SRAM is a
 	 * stuck transaction elsewhere, not for a full reset to fix.
 	 */
-	if (ret && !attempt++ && si_recover_wedged_smc(hwmgr))
-		goto retry;
+	if (ret && !attempt++ && si_recover_wedged_smc(hwmgr)) {
+		const struct si_power_state *ps = NULL;
+
+		/* The fresh firmware has a one entry table, so retrying the
+		 * original request ("enable 4 levels") would wedge it again.
+		 * Forget the cached window and put the driver's current
+		 * state back before the retry.
+		 */
+		si_forget_dpm_levels(hwmgr);
+		if (hwmgr->current_ps)
+			ps = cast_const_phw_si_power_state(&hwmgr->current_ps->hardware);
+		if (ps && !si_smc_upload_sw_state(hwmgr, ps) &&
+		    !si_set_sw_state(hwmgr))
+			goto retry;
+	}
 	if (ret && si_smc_bus_dead(hwmgr))
 		si_schedule_gpu_reset(hwmgr);
 
@@ -3780,6 +3808,29 @@ static int si_setup_asic_task(struct pp_hwmgr *hwmgr)
  * SPLL table, PAPM, fan table) as dwords, read back from SMC SRAM. The
  * same file exists in the legacy si_dpm build, so the two can be diffed.
  */
+
+/* Every file below touches MMIO, so hold a runtime PM reference for the
+ * duration of the read/write: the GPU may be in BACO. When runtime PM is
+ * disabled the device is assumed to be on and no reference is taken.
+ */
+static int si_debugfs_pm_get(struct pp_hwmgr *hwmgr)
+{
+	struct amdgpu_device *adev = hwmgr->adev;
+
+	if (!pm_runtime_enabled(adev->dev))
+		return 0;
+
+	return pm_runtime_resume_and_get(adev->dev);
+}
+
+static void si_debugfs_pm_put(struct pp_hwmgr *hwmgr)
+{
+	struct amdgpu_device *adev = hwmgr->adev;
+
+	if (pm_runtime_enabled(adev->dev))
+		pm_runtime_put_autosuspend(adev->dev);
+}
+
 static int si_smc_tables_show(struct seq_file *m, void *unused)
 {
 	struct pp_hwmgr *hwmgr = m->private;
@@ -3801,6 +3852,11 @@ static int si_smc_tables_show(struct seq_file *m, void *unused)
 	};
 	unsigned int r, off;
 	uint32_t val;
+	int ret;
+
+	ret = si_debugfs_pm_get(hwmgr);
+	if (ret)
+		return ret;
 
 	seq_printf(m, "backend: powerplay si_hwmgr\n");
 	for (r = 0; r < ARRAY_SIZE(regions); r++) {
@@ -3820,6 +3876,7 @@ static int si_smc_tables_show(struct seq_file *m, void *unused)
 				seq_putc(m, '\n');
 		}
 	}
+	si_debugfs_pm_put(hwmgr);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(si_smc_tables);
@@ -3847,9 +3904,15 @@ static int si_live_state_show(struct seq_file *m, void *unused)
 	struct pp_hwmgr *hwmgr = m->private;
 	struct si_state_snapshot snap;
 	struct drm_printer p = drm_seq_file_printer(m);
+	int ret;
+
+	ret = si_debugfs_pm_get(hwmgr);
+	if (ret)
+		return ret;
 
 	si_capture_state(hwmgr, &snap);
 	si_print_snapshot(hwmgr, &p, &snap, "live");
+	si_debugfs_pm_put(hwmgr);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(si_live_state);
@@ -3870,6 +3933,11 @@ static int si_sram_scan_show(struct seq_file *m, void *unused)
 	struct pp_hwmgr *hwmgr = m->private;
 	struct si_smumgr *smu_data = hwmgr->smu_backend;
 	uint32_t addr, val;
+	int ret;
+
+	ret = si_debugfs_pm_get(hwmgr);
+	if (ret)
+		return ret;
 
 	seq_printf(m, "backend: powerplay si_hwmgr sram_scan jiffies %lu level %u busy %u\n",
 		   jiffies, si_get_current_profile_index(hwmgr),
@@ -3885,6 +3953,7 @@ static int si_sram_scan_show(struct seq_file *m, void *unused)
 			seq_putc(m, '\n');
 	}
 	seq_putc(m, '\n');
+	si_debugfs_pm_put(hwmgr);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(si_sram_scan);
@@ -3924,6 +3993,11 @@ static int si_cg_regs_show(struct seq_file *m, void *unused)
 {
 	struct pp_hwmgr *hwmgr = m->private;
 	struct si_hwmgr *data = hwmgr->backend;
+	int ret;
+
+	ret = si_debugfs_pm_get(hwmgr);
+	if (ret)
+		return ret;
 
 	seq_printf(m, "backend: powerplay si_hwmgr cg_regs sclk %u level %u busy %u\n",
 		   si_get_current_sclk(hwmgr), si_get_current_profile_index(hwmgr),
@@ -3953,6 +4027,7 @@ static int si_cg_regs_show(struct seq_file *m, void *unused)
 	seq_printf(m, "00804 (mmCG_GIT): %08x\n", si_rreg(hwmgr, mmCG_GIT));
 	seq_printf(m, "0080c (mmCG_SSP): %08x\n", si_rreg(hwmgr, mmCG_SSP));
 	seq_printf(m, "00828 (mmCG_DISPLAY_GAP_CNTL): %08x\n", si_rreg(hwmgr, mmCG_DISPLAY_GAP_CNTL));
+	si_debugfs_pm_put(hwmgr);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(si_cg_regs);
@@ -4033,9 +4108,14 @@ static int si_power_states_show(struct seq_file *m, void *unused)
 	const struct pp_power_state *state;
 	const struct si_power_state *ps;
 	unsigned int i, j, states;
+	int ret;
 
 	if (!hwmgr->ps || !hwmgr->ps_size)
 		return 0;
+
+	ret = si_debugfs_pm_get(hwmgr);
+	if (ret)
+		return ret;
 
 	states = hwmgr->num_ps;
 	state = hwmgr->ps;
@@ -4059,6 +4139,7 @@ static int si_power_states_show(struct seq_file *m, void *unused)
 						       hwmgr->ps_size);
 	}
 
+	si_debugfs_pm_put(hwmgr);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(si_power_states);
@@ -4067,9 +4148,14 @@ static int si_cac_override_show(struct seq_file *m, void *unused)
 {
 	struct pp_hwmgr *hwmgr = m->private;
 	struct si_hwmgr *data = hwmgr->backend;
+	int ret;
 
 	if (!data)
 		return -EINVAL;
+
+	ret = si_debugfs_pm_get(hwmgr);
+	if (ret)
+		return ret;
 
 	seq_printf(m, "cac_enabled: %u\n", data->cac_enabled ? 1 : 0);
 	seq_printf(m, "enable_cac: %u\n", data->enable_cac ? 1 : 0);
@@ -4077,6 +4163,7 @@ static int si_cac_override_show(struct seq_file *m, void *unused)
 	seq_printf(m, "support_cac_long_term_average: %u\n", data->support_cac_long_term_average ? 1 : 0);
 	seq_printf(m, "enable_dte: %u\n", data->enable_dte ? 1 : 0);
 	seq_printf(m, "enable_sq_ramping: %u\n", data->enable_sq_ramping ? 1 : 0);
+	si_debugfs_pm_put(hwmgr);
 	return 0;
 }
 
@@ -4086,6 +4173,7 @@ static ssize_t si_cac_override_write(struct file *file, const char __user *user_
 	struct seq_file *m = file->private_data;
 	struct pp_hwmgr *hwmgr = m->private;
 	struct si_hwmgr *data = hwmgr->backend;
+	const struct si_power_state *ps = NULL;
 	char buf[32];
 	int val, ret;
 
@@ -4099,23 +4187,37 @@ static ssize_t si_cac_override_write(struct file *file, const char __user *user_
 	if (kstrtoint(strstrip(buf), 0, &val))
 		return -EINVAL;
 
+	if (hwmgr->current_ps)
+		ps = cast_const_phw_si_power_state(&hwmgr->current_ps->hardware);
+
+	ret = si_debugfs_pm_get(hwmgr);
+	if (ret)
+		return ret;
+
 	si_smc_lock(hwmgr);
 	/* Live CAC override sequence (amdkmdag FUN_1419ade74):
 	 * Halt CAC, reprogram registers, and re-enable CAC.
 	 */
-	si_enable_smc_cac(hwmgr, NULL, false);
+	ret = si_enable_smc_cac(hwmgr, ps, false);
+	if (ret)
+		goto out_unlock;
 	if (val) {
 		data->enable_cac = true;
 		data->cac_configuration_required = true;
 		ret = si_initialize_hardware_cac_manager(hwmgr);
-		if (!ret)
-			si_enable_smc_cac(hwmgr, NULL, true);
+		if (ret)
+			goto out_unlock;
+		ret = si_enable_smc_cac(hwmgr, ps, true);
+		if (ret)
+			goto out_unlock;
 	} else {
 		data->enable_cac = false;
 	}
+out_unlock:
 	si_smc_unlock(hwmgr);
+	si_debugfs_pm_put(hwmgr);
 
-	return count;
+	return ret ? ret : count;
 }
 
 static int si_cac_override_open(struct inode *inode, struct file *file)
@@ -4135,11 +4237,16 @@ static const struct file_operations si_cac_override_fops = {
 static void si_smc_debugfs_create(struct pp_hwmgr *hwmgr)
 {
 	struct si_hwmgr *data = hwmgr->backend;
+	struct amdgpu_device *adev = hwmgr->adev;
 	struct dentry *dir;
 
 	if (data->smc_debugfs_dir)
 		return;
-	dir = debugfs_create_dir("amdgpu_si", NULL);
+	/* Per-card root, so a second SI card gets its own files instead of
+	 * colliding with the first one.
+	 */
+	dir = debugfs_create_dir("amdgpu_si",
+				 adev_to_drm(adev)->primary->debugfs_root);
 	data->smc_debugfs_dir = dir;
 	debugfs_create_file("smc_tables", 0444, dir, hwmgr,
 			    &si_smc_tables_fops);
@@ -4381,13 +4488,8 @@ static int si_disable_dpm_tasks(struct pp_hwmgr *hwmgr)
  * re-force of the current level cannot restore it either because the
  * amdgpu wrapper early-returns when current == requested. The dedup cache
  * makes the redundant re-send free when a force does follow.
- *
- * @levels is the size of the state table the SMC now holds: the new
- * state's count when this runs as the tail of a state switch, 0 to ask
- * hwmgr->current_ps when it runs on its own.
  */
-static int si_power_control_set_level_locked(struct pp_hwmgr *hwmgr,
-					     uint32_t levels)
+static int si_power_control_set_level_locked(struct pp_hwmgr *hwmgr)
 {
 	struct si_hwmgr *data = hwmgr->backend;
 	const struct si_power_state *ps = NULL;
@@ -4430,11 +4532,10 @@ static int si_power_control_set_level_locked(struct pp_hwmgr *hwmgr,
 	ret = si_set_sw_state(hwmgr);
 	if (ret)
 		return ret;
-	if (hwmgr->dpm_level == AMD_DPM_FORCED_LEVEL_MANUAL)
-		ret = si_apply_level_mask(hwmgr, data->manual_level_mask,
-					  levels);
-	else
-		ret = si_apply_level_mask(hwmgr, 0, levels);
+	/* The restrict above parked the SMC on level 0; put the window the
+	 * user asked for back (this also covers high/low/profile modes).
+	 */
+	ret = si_restore_dpm_level_window(hwmgr);
 	if (ret)
 		return ret;
 
@@ -4456,7 +4557,7 @@ static int si_power_control_set_level(struct pp_hwmgr *hwmgr)
 	int ret;
 
 	si_smc_lock(hwmgr);
-	ret = si_power_control_set_level_locked(hwmgr, 0);
+	ret = si_power_control_set_level_locked(hwmgr);
 	si_smc_unlock(hwmgr);
 
 	return ret;
@@ -4581,12 +4682,12 @@ static int si_set_power_state_tasks_locked(struct pp_hwmgr *hwmgr,
 	ret = si_disable_ulv(hwmgr);
 	if (ret) {
 		pr_err("si_disable_ulv failed\n");
-		return ret;
+		goto restore_and_return;
 	}
 	ret = si_restrict_performance_levels_before_switch(hwmgr);
 	if (ret) {
 		pr_err("si_restrict_performance_levels_before_switch failed\n");
-		return ret;
+		goto restore_and_return;
 	}
 	if (data->pcie_performance_request)
 		si_request_link_speed_change_before_state_change(hwmgr, new_state, old_state);
@@ -4594,12 +4695,12 @@ static int si_set_power_state_tasks_locked(struct pp_hwmgr *hwmgr,
 	ret = si_enable_power_containment(hwmgr, new_state, false);
 	if (ret) {
 		pr_err("si_enable_power_containment failed\n");
-		return ret;
+		goto restore_and_return;
 	}
 	ret = si_enable_smc_cac(hwmgr, new_state, false);
 	if (ret) {
 		pr_err("si_enable_smc_cac failed\n");
-		return ret;
+		goto restore_and_return;
 	}
 	ret = si_smc_halt(hwmgr);
 	if (ret) {
@@ -4652,12 +4753,12 @@ static int si_set_power_state_tasks_locked(struct pp_hwmgr *hwmgr,
 	ret = si_smc_resume(hwmgr);
 	if (ret) {
 		pr_err("si_resume_smc failed\n");
-		return ret;
+		goto restore_and_return;
 	}
 	ret = si_set_sw_state(hwmgr);
 	if (ret) {
 		pr_err("si_set_sw_state failed\n");
-		return ret;
+		goto restore_and_return;
 	}
 	si_set_uvd_clock_after_set_eng_clock(hwmgr, new_state, old_state);
 	si_set_vce_clock(hwmgr, new_state, old_state);
@@ -4666,17 +4767,17 @@ static int si_set_power_state_tasks_locked(struct pp_hwmgr *hwmgr,
 	ret = si_set_power_state_conditionally_enable_ulv(hwmgr, new_state);
 	if (ret) {
 		pr_err("si_set_power_state_conditionally_enable_ulv failed\n");
-		return ret;
+		goto restore_and_return;
 	}
 	ret = si_enable_smc_cac(hwmgr, new_state, true);
 	if (ret) {
 		pr_err("si_enable_smc_cac failed\n");
-		return ret;
+		goto restore_and_return;
 	}
 	ret = si_enable_power_containment(hwmgr, new_state, true);
 	if (ret) {
 		pr_err("si_enable_power_containment failed\n");
-		return ret;
+		goto restore_and_return;
 	}
 
 	ret = si_apply_level_mask(hwmgr,
@@ -4691,6 +4792,10 @@ static int si_set_power_state_tasks_locked(struct pp_hwmgr *hwmgr,
 
 	si_restore_mc_stutter_after_switch(hwmgr);
 	return 0;
+
+restore_and_return:
+	si_restore_mc_stutter_after_switch(hwmgr);
+	return ret;
 
 resume_and_fail:
 	si_smc_resume_after_failure(hwmgr);
@@ -4967,9 +5072,13 @@ static void si_set_fan_control_mode(struct pp_hwmgr *hwmgr, uint32_t mode)
 
 	switch (mode) {
 	case AMD_FAN_CTRL_NONE:
-		/* no fan speed control: stop driving the fan */
+		/* no automatic control: run the fan flat out instead of
+		 * leaving it at whatever duty it last had
+		 */
 		if (si_ucode_fan_control(hwmgr))
 			si_fan_ctrl_stop_smc_fan_control(hwmgr);
+		si_fan_ctrl_set_static_mode(hwmgr, SI_FDO_PWM_MODE_STATIC);
+		si_fan_ctrl_set_fan_speed_pwm(hwmgr, 255);
 		break;
 	case AMD_FAN_CTRL_MANUAL:
 		/* manual: the driver programs the duty, so the SMC must not */
@@ -5339,8 +5448,11 @@ static int si_irq_process(struct amdgpu_device *adev,
 	case VISLANDS30_IV_SRCID_GPIO_19:
 		dev_emerg(adev->dev, "ERROR: GPU Critical Temperature Fault (CTF) detected (src_id=%u)!\n",
 			  entry->src_id);
-		/* Immediate emergency CTF work: re-read temperature and orderly_poweroff */
-		schedule_delayed_work(&hwmgr->swctf_delayed_work, 0);
+		/* Immediate emergency CTF work: re-read temperature and
+		 * orderly_poweroff. mod_delayed_work(), not schedule: the
+		 * 1 s check from the thermal interrupt is usually pending.
+		 */
+		mod_delayed_work(system_wq, &hwmgr->swctf_delayed_work, 0);
 		break;
 	default:
 		break;
@@ -6165,6 +6277,8 @@ static int si_odn_edit_dpm_table(struct pp_hwmgr *hwmgr,
 	clk = (uint32_t)input[1] * 100;
 
 	if (type == PP_OD_EDIT_SCLK_VDDC_TABLE) {
+		uint32_t vddc = 0, i, prev = 0;
+
 		if (size == 3) {
 			uint16_t min_vddc = data->min_vddc_in_table ?
 				data->min_vddc_in_table :
@@ -6174,22 +6288,64 @@ static int si_odn_edit_dpm_table(struct pp_hwmgr *hwmgr,
 
 			if (input[2] < min_vddc || input[2] > max_vddc)
 				return -EINVAL;
-			data->od_vddc_levels[level_idx] = (uint16_t)input[2];
-			if (level_idx == top)
-				data->od_vddc = (uint16_t)input[2];
+			vddc = (uint16_t)input[2];
 		}
 		if (clk < ps->performance_levels[0].sclk ||
 		    clk > SI_OLAND_OD_SCLK_MAX)
 			return -EINVAL;
+
+		/* The SMC needs an ascending ladder; an accepted edit that
+		 * breaks the order makes power containment fail later.
+		 */
+		for (i = 0; i <= top; i++) {
+			uint32_t level_clk;
+
+			if (i == level_idx)
+				level_clk = clk;
+			else if ((data->od_levels_mask & (1U << i)) &&
+				 data->od_sclk_levels[i])
+				level_clk = min(data->od_sclk_levels[i],
+						(uint32_t)SI_OLAND_OD_SCLK_MAX);
+			else
+				level_clk = ps->performance_levels[i].sclk;
+			if (i && level_clk < prev)
+				return -EINVAL;
+			prev = level_clk;
+		}
+
+		if (size == 3) {
+			data->od_vddc_levels[level_idx] = vddc;
+			if (level_idx == top)
+				data->od_vddc = vddc;
+		}
 		data->od_sclk_levels[level_idx] = clk;
 		data->od_levels_mask |= (1U << level_idx);
 		if (level_idx == top)
 			data->od_sclk = clk;
 	} else {
+		uint32_t i, prev = 0;
+
 		if (size == 3 && input[2] != ps->performance_levels[level_idx].vddci)
 			return -EINVAL;
 		if (clk < ps->performance_levels[0].mclk)
 			return -EINVAL;
+
+		for (i = 0; i <= top; i++) {
+			uint32_t level_clk;
+
+			if (i == level_idx)
+				level_clk = clk;
+			else if ((data->od_levels_mask & (1U << i)) &&
+				 data->od_mclk_levels[i])
+				level_clk = min(data->od_mclk_levels[i],
+						(uint32_t)SI_OLAND_OD_MCLK_MAX);
+			else
+				level_clk = ps->performance_levels[i].mclk;
+			if (i && level_clk < prev)
+				return -EINVAL;
+			prev = level_clk;
+		}
+
 		data->od_mclk_levels[level_idx] = clk;
 		data->od_levels_mask |= (1U << level_idx);
 		if (level_idx == top)
@@ -6576,6 +6732,7 @@ static int si_set_power_profile_mode(struct pp_hwmgr *hwmgr, long *input, uint32
 {
 	struct si_hwmgr *data = hwmgr->backend;
 	const struct si_power_state *ps;
+	bool custom_params = false;
 	uint32_t mode;
 	int ret;
 
@@ -6597,6 +6754,7 @@ static int si_set_power_profile_mode(struct pp_hwmgr *hwmgr, long *input, uint32
 			data->profile[mode].activity = input[0];
 			data->profile[mode].up_hyst = input[1];
 			data->profile[mode].down_hyst = input[2];
+			custom_params = true;
 		}
 		/* the framework only ever asks for a profile out of
 		 * workload_setting[], which never holds CUSTOM, so this is
@@ -6611,7 +6769,10 @@ static int si_set_power_profile_mode(struct pp_hwmgr *hwmgr, long *input, uint32
 		return 0;
 	}
 
-	if (mode == hwmgr->power_profile_mode)
+	/* A CUSTOM edit with new thresholds must go through even when the
+	 * mode itself did not change.
+	 */
+	if (mode == hwmgr->power_profile_mode && !custom_params)
 		return 0;
 
 	if (mode != PP_SMC_POWER_PROFILE_CUSTOM) {
@@ -6622,13 +6783,13 @@ static int si_set_power_profile_mode(struct pp_hwmgr *hwmgr, long *input, uint32
 		hwmgr->workload_mask = 1 << hwmgr->workload_prority[mode];
 	}
 
-	hwmgr->power_profile_mode = mode;
-
 	/* the thresholds live in the state table the SMC is running, so the
 	 * driver state has to be rebuilt and uploaded for this to take
 	 */
-	if (!hwmgr->current_ps || !smum_is_dpm_running(hwmgr))
+	if (!hwmgr->current_ps || !smum_is_dpm_running(hwmgr)) {
+		hwmgr->power_profile_mode = mode;
 		return 0;
+	}
 	ps = cast_const_phw_si_power_state(&hwmgr->current_ps->hardware);
 	if (!ps || ps->performance_level_count == 0)
 		return 0;
@@ -6655,6 +6816,11 @@ static int si_set_power_profile_mode(struct pp_hwmgr *hwmgr, long *input, uint32
 	ret = si_set_sw_state(hwmgr);
 	if (ret)
 		goto out_unlock;
+
+	/* Recorded only after the upload landed, so a failed write can be
+	 * retried with the same parameters.
+	 */
+	hwmgr->power_profile_mode = mode;
 
 	/* The restrict above parked the SMC on level 0 and dropped the cached
 	 * window with the halt; put back the mode the user is actually in.
@@ -6941,6 +7107,16 @@ static int si_set_ppfeature_status(struct pp_hwmgr *hwmgr, uint64_t new_mask)
 	if (!diff)
 		return 0;
 
+	/* Both are static boot-time configuration (PCIe DPM is part of the
+	 * SMC state table, deep sleep reprograms the SPLL while it runs), so
+	 * refuse instead of storing a value that never reaches hardware.
+	 */
+	if (diff & (BIT_ULL(SI_PP_FEATURE_PCIE_DPM_BIT) |
+		    BIT_ULL(SI_PP_FEATURE_SCLK_DEEP_SLEEP_BIT))) {
+		pr_warn("si: PCIE DPM and SCLK deep sleep cannot be changed at runtime\n");
+		return -EINVAL;
+	}
+
 	if (hwmgr->current_ps)
 		ps = cast_const_phw_si_power_state(&hwmgr->current_ps->hardware);
 
@@ -6960,26 +7136,12 @@ static int si_set_ppfeature_status(struct pp_hwmgr *hwmgr, uint64_t new_mask)
 		if (smum_is_dpm_running(hwmgr))
 			ret = si_enable_mclk_control(hwmgr, en);
 	}
-	if (diff & BIT_ULL(SI_PP_FEATURE_PCIE_DPM_BIT))
-		data->pcie_dpm_key_disabled =
-			!(new_mask & BIT_ULL(SI_PP_FEATURE_PCIE_DPM_BIT));
-
 	if (diff & BIT_ULL(SI_PP_FEATURE_ULV_BIT)) {
 		bool en = !!(new_mask & BIT_ULL(SI_PP_FEATURE_ULV_BIT));
 
 		data->ulv.supported = en && (data->ulv.pl.vddc != 0);
 		if (!data->ulv.supported && smum_is_dpm_running(hwmgr))
 			si_disable_ulv(hwmgr);
-	}
-	if (diff & BIT_ULL(SI_PP_FEATURE_SCLK_DEEP_SLEEP_BIT)) {
-		bool en = !!(new_mask & BIT_ULL(SI_PP_FEATURE_SCLK_DEEP_SLEEP_BIT));
-
-		data->sclk_deep_sleep = en;
-		/* SCLK deep sleep registers (MISC_CLK_CNTL and CG_SPLL_AUTOSCALE_CNTL)
-		 * are static PLL/clock configurations initialized at DPM startup.
-		 * Rewriting them dynamically at runtime while the SPLL and SMC are active
-		 * glitches the clock gating block.
-		 */
 	}
 	if ((diff & BIT_ULL(SI_PP_FEATURE_POWER_CONTAINMENT_BIT)) && ps) {
 		bool en = !!(new_mask & BIT_ULL(SI_PP_FEATURE_POWER_CONTAINMENT_BIT));

@@ -629,6 +629,7 @@ static int si_dma_soft_reset(struct amdgpu_ip_block *ip_block)
 	struct amdgpu_device *adev = ip_block->adev;
 	u32 srbm_soft_reset = 0;
 	u32 tmp;
+	unsigned int i;
 
 	tmp = RREG32(mmSRBM_STATUS2);
 	if (tmp & SRBM_STATUS2__DMA_BUSY_MASK)
@@ -646,6 +647,15 @@ static int si_dma_soft_reset(struct amdgpu_ip_block *ip_block)
 		tmp &= ~srbm_soft_reset;
 		WREG32(mmSRBM_SOFT_RESET, tmp);
 		tmp = RREG32(mmSRBM_SOFT_RESET);
+
+		/* si_dma_stop() disabled both rings; the reset is over, so
+		 * let them run again.
+		 */
+		for (i = 0; i < adev->sdma.num_instances; i++) {
+			tmp = RREG32(mmDMA_GFX_RB_CNTL + sdma_offsets[i]);
+			tmp |= DMA_GFX_RB_CNTL__RB_ENABLE_MASK;
+			WREG32(mmDMA_GFX_RB_CNTL + sdma_offsets[i], tmp);
+		}
 	}
 
 	return 0;

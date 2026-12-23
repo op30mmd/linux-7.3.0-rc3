@@ -671,6 +671,15 @@ struct amdgpu_display_manager {
 	struct workqueue_struct *delayed_hpd_wq;
 
 	/**
+	 * @runpm_resume_work:
+	 *
+	 * Link detection and hotplug notification after a runtime resume.
+	 * Runs outside the runtime PM callback, where taking runtime PM
+	 * references is safe.
+	 */
+	struct work_struct runpm_resume_work;
+
+	/**
 	 * @brightness:
 	 *
 	 * cached backlight values.

@@ -1425,7 +1425,8 @@ static int si_asic_supports_baco(struct amdgpu_device *adev)
 		/* Oland runs the PowerPlay backend; the support is
 		 * answered by si_get_bamaco_support() from the
 		 * firmware-provided capability the Windows Oland
-		 * driver checks too (BIF dword 0x14d7, bit 0x2). */
+		 * driver checks too (BIF dword 0x14d7, bit 0x20).
+		 */
 		return amdgpu_dpm_is_baco_supported(adev);
 	default:
 		return 0;
@@ -2094,6 +2095,7 @@ static int si_common_early_init(struct amdgpu_ip_block *ip_block)
 			AMD_CG_SUPPORT_GFX_CP_LS |
 			AMD_CG_SUPPORT_MC_MGCG |
 			AMD_CG_SUPPORT_SDMA_MGCG |
+			AMD_CG_SUPPORT_SDMA_LS |
 			AMD_CG_SUPPORT_BIF_LS |
 			AMD_CG_SUPPORT_VCE_MGCG |
 			AMD_CG_SUPPORT_UVD_MGCG |
@@ -2115,6 +2117,7 @@ static int si_common_early_init(struct amdgpu_ip_block *ip_block)
 			AMD_CG_SUPPORT_MC_LS |
 			AMD_CG_SUPPORT_MC_MGCG |
 			AMD_CG_SUPPORT_SDMA_MGCG |
+			AMD_CG_SUPPORT_SDMA_LS |
 			AMD_CG_SUPPORT_BIF_LS |
 			AMD_CG_SUPPORT_VCE_MGCG |
 			AMD_CG_SUPPORT_UVD_MGCG |
@@ -2178,6 +2181,7 @@ static int si_common_early_init(struct amdgpu_ip_block *ip_block)
 			AMD_CG_SUPPORT_MC_LS |
 			AMD_CG_SUPPORT_MC_MGCG |
 			AMD_CG_SUPPORT_SDMA_MGCG |
+			AMD_CG_SUPPORT_SDMA_LS |
 			AMD_CG_SUPPORT_BIF_LS |
 			AMD_CG_SUPPORT_HDP_LS |
 			AMD_CG_SUPPORT_HDP_MGCG;

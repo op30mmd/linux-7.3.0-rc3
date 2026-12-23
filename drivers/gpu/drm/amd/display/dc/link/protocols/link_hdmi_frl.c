@@ -991,7 +991,7 @@ void hdmi_frl_set_preferred_link_settings(struct dc *dc,
 	struct dc_stream_state *link_stream = 0;
 	struct pipe_ctx *link_pipe = 0;
 	struct pipe_ctx *odm_pipe;
-	int opp_cnt = 1;
+	int opp_cnt;
 	enum link_result link_stat = LINK_RESULT_UNKNOWN;
 	enum clock_source_id frl_phy_clock_source_id;
 	struct dc_stream_state *temp_stream = &dc->scratch.temp_stream;
@@ -1026,6 +1026,7 @@ void hdmi_frl_set_preferred_link_settings(struct dc *dc,
 	link_stream->link->frl_verified_link_cap = *link_setting;
 
 	while (link_stat != LINK_RESULT_SUCCESS) {
+		opp_cnt = 1;
 		link_set_dpms_off(pipe);
 		/* For DCN3.0, can also have 4:1 combine mode.
 		 * TODO: Add function get_odm_combine_mode that has different

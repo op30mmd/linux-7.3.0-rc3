@@ -127,6 +127,7 @@ MODULE_FIRMWARE(FIRMWARE_NAVI12_DMCU);
 /* basic init/fini API */
 static int amdgpu_dm_init(struct amdgpu_device *adev);
 static void amdgpu_dm_fini(struct amdgpu_device *adev);
+static void dm_runpm_resume_work(struct work_struct *work);
 
 /*
  * initializes drm_device display related structures, based on the information
@@ -881,6 +882,9 @@ static void amdgpu_dm_fini(struct amdgpu_device *adev)
 {
 	int i;
 
+	/* May still be queued from the last runtime resume. */
+	cancel_work_sync(&adev->dm.runpm_resume_work);
+
 	if (adev->dm.vblank_control_workqueue) {
 		destroy_workqueue(adev->dm.vblank_control_workqueue);
 		adev->dm.vblank_control_workqueue = NULL;
@@ -1116,6 +1120,7 @@ STATIC_IFN_KUNIT int dm_sw_init(struct amdgpu_ip_block *ip_block)
 
 	/* Moved from dm init since we need to use allocations for storing bounding box data */
 	INIT_LIST_HEAD(&adev->dm.da_list);
+	INIT_WORK(&adev->dm.runpm_resume_work, dm_runpm_resume_work);
 
 	r = dm_dmub_sw_init(adev);
 	if (r)
@@ -1909,6 +1914,90 @@ STATIC_IFN_KUNIT void amdgpu_dm_dump_links_and_sinks(struct amdgpu_device *adev)
 }
 EXPORT_IF_KUNIT(amdgpu_dm_dump_links_and_sinks);
 
+/* Runtime resume runs inside the runtime PM callback, where probing would
+ * deadlock on the runtime PM lock, so connector detection and the hotplug
+ * event are deferred to this work item.
+ */
+static void dm_runpm_resume_work(struct work_struct *work)
+{
+	struct amdgpu_display_manager *dm =
+		container_of(work, struct amdgpu_display_manager, runpm_resume_work);
+	struct amdgpu_device *adev = dm->adev;
+	struct drm_device *ddev = adev_to_drm(adev);
+	struct amdgpu_dm_connector *aconnector;
+	struct drm_connector *connector;
+	struct drm_connector_list_iter iter;
+	enum dc_connection_type new_connection_type = dc_connection_none;
+	int r;
+
+	/* A system suspend may have started after the work was queued. */
+	if (READ_ONCE(adev->in_suspend))
+		return;
+
+	r = pm_runtime_resume_and_get(adev->dev);
+	if (r)
+		return;
+
+	/* Re-check after taking the reference: a system suspend may have
+	 * started while this work was waiting for the runtime PM lock.
+	 */
+	if (READ_ONCE(adev->in_suspend)) {
+		pm_runtime_put_autosuspend(adev->dev);
+		return;
+	}
+
+	drm_connector_list_iter_begin(ddev, &iter);
+	drm_for_each_connector_iter(connector, &iter) {
+		bool ret;
+
+		if (connector->connector_type == DRM_MODE_CONNECTOR_WRITEBACK)
+			continue;
+
+		aconnector = to_amdgpu_dm_connector(connector);
+
+		if (!aconnector->dc_link)
+			continue;
+
+		/* End sink MST connectors are handled by the topology. */
+		if (aconnector->mst_root)
+			continue;
+
+		/* Skip eDP detection when there is no sink present. */
+		if (aconnector->dc_link->connector_signal == SIGNAL_TYPE_EDP &&
+		    !aconnector->dc_link->edp_sink_present)
+			continue;
+
+		guard(mutex)(&aconnector->hpd_lock);
+		if (!dc_link_detect_connection_type(aconnector->dc_link,
+						    &new_connection_type)) {
+			drm_err(ddev, "KMS: Failed to detect connector\n");
+			continue;
+		}
+
+		if (aconnector->base.force &&
+		    new_connection_type == dc_connection_none) {
+			amdgpu_dm_emulated_link_detect(aconnector->dc_link);
+		} else {
+			guard(mutex)(&dm->dc_lock);
+			dc_exit_ips_for_hw_access(dm->dc);
+			ret = dc_link_detect(aconnector->dc_link,
+					     DETECT_REASON_RESUMEFROMS3S4);
+			if (ret)
+				amdgpu_dm_apply_delay_after_dpcd_poweroff(adev,
+									 aconnector->dc_sink);
+		}
+
+		if (aconnector->dc_sink)
+			dc_sink_release(aconnector->dc_sink);
+		aconnector->dc_sink = NULL;
+		amdgpu_dm_update_connector_after_detect(aconnector);
+	}
+	drm_connector_list_iter_end(&iter);
+
+	drm_kms_helper_hotplug_event(ddev);
+	pm_runtime_put_autosuspend(adev->dev);
+}
+
 static int dm_resume(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
@@ -1940,6 +2029,15 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 		if (dm->dc->current_state && dm->dc->current_state->stream_count > 0)
 			saved_link_enc = kmemdup(&dm->dc->current_state->res_ctx.link_enc_cfg_ctx,
 						 sizeof(*saved_link_enc), GFP_KERNEL);
+		/* The DMUB may have lost power (PX/BOCO), so re-initialise it
+		 * exactly like the normal resume path does; this is a no-op on
+		 * ASICs without a DMUB.
+		 */
+		dm_dmub_hw_resume(adev);
+		if (dc_is_dmub_outbox_supported(adev->dm.dc)) {
+			amdgpu_dm_outbox_init(adev);
+			dc_enable_dmub_outbox(adev->dm.dc);
+		}
 		dc_dmub_srv_set_power_state(dm->dc->ctx->dmub_srv, DC_ACPI_CM_POWER_STATE_D0);
 		dc_set_power_state(dm->dc, DC_ACPI_CM_POWER_STATE_D0);
 		if (saved_link_enc) {
@@ -1952,6 +2050,11 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 		amdgpu_dm_irq_resume_early(adev);
 		amdgpu_dm_irq_resume_late(adev);
 		amdgpu_dm_smu_write_watermarks_table(adev);
+
+		/* Monitors may have changed while the GPU was off; detect and
+		 * notify from a work item, not from the runtime PM callback.
+		 */
+		schedule_work(&dm->runpm_resume_work);
 		return 0;
 	}
 
@@ -5341,10 +5444,20 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
 	struct drm_connector_state *old_con_state = NULL, *new_con_state = NULL;
 	struct dm_crtc_state *dm_old_crtc_state, *dm_new_crtc_state;
 	int crtc_disable_count = 0;
+	int r;
 
 	trace_amdgpu_dm_atomic_commit_tail_begin(state);
 
-	pm_runtime_get_sync(dev->dev);
+	r = pm_runtime_get_sync(dev->dev);
+	if (r < 0) {
+		/* The GPU did not come back: touching its registers here
+		 * would hang the bus. The PM core keeps the error and the
+		 * next access retries the resume.
+		 */
+		pm_runtime_put(dev->dev);
+		drm_err(dev, "runtime resume failed (%d), skipping commit\n", r);
+		return;
+	}
 
 	drm_atomic_helper_update_legacy_modeset_state(dev, state);
 	drm_dp_mst_atomic_wait_for_dependencies(state);

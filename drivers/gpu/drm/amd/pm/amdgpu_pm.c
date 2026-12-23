@@ -2726,7 +2726,8 @@ static int default_attr_update(struct amdgpu_device *adev, struct amdgpu_device_
 		     gc_ver != IP_VERSION(9, 4, 3)) ||
 		    (gc_ver < IP_VERSION(9, 0, 0) &&
 		     !(adev->family == AMDGPU_FAMILY_SI &&
-		       adev->powerplay.pp_handle)))
+		       adev->powerplay.pp_handle &&
+		       !amdgpu_dpm_is_legacy_dpm(adev))))
 			*states = ATTR_STATE_UNSUPPORTED;
 
 		if (adev->scpm_enabled) {
@@ -2736,7 +2737,8 @@ static int default_attr_update(struct amdgpu_device *adev, struct amdgpu_device_
 	} else if (DEVICE_ATTR_IS(gpu_metrics)) {
 		if (gc_ver < IP_VERSION(9, 1, 0) &&
 		    !(adev->family == AMDGPU_FAMILY_SI &&
-		      adev->powerplay.pp_handle))
+		      adev->powerplay.pp_handle &&
+		      !amdgpu_dpm_is_legacy_dpm(adev)))
 			*states = ATTR_STATE_UNSUPPORTED;
 	} else if (DEVICE_ATTR_IS(pp_power_profile_mode)) {
 		if (amdgpu_dpm_get_power_profile_mode(adev, NULL) == -EOPNOTSUPP)

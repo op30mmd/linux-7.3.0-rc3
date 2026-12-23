@@ -47,12 +47,18 @@
 #include <linux/pm_runtime.h>
 #include <drm/drm_vblank.h>
 
-static bool amdgpu_dm_irq_rpm_get(struct drm_device *dev)
+/* Returns true when the caller may access the device. With runtime PM
+ * enabled this takes a resume reference and sets *has_ref; drop it with
+ * amdgpu_dm_irq_rpm_put().
+ */
+static bool amdgpu_dm_irq_rpm_get(struct drm_device *dev, bool *has_ref)
 {
+	*has_ref = false;
 	if (!dev->dev || !pm_runtime_enabled(dev->dev))
-		return false;
+		return true;
 
-	return pm_runtime_resume_and_get(dev->dev) == 0;
+	*has_ref = pm_runtime_resume_and_get(dev->dev) == 0;
+	return *has_ref;
 }
 
 static void amdgpu_dm_irq_rpm_put(struct drm_device *dev, bool rpm_active)
@@ -1168,7 +1174,8 @@ STATIC_IFN_KUNIT void dm_handle_hpd_rx_offload_work(struct work_struct *work)
 		goto skip;
 	}
 
-	rpm_active = amdgpu_dm_irq_rpm_get(adev_to_drm(adev));
+	if (!amdgpu_dm_irq_rpm_get(adev_to_drm(adev), &rpm_active))
+		goto skip;
 
 	dc_link = aconnector->dc_link;
 
@@ -1403,7 +1410,8 @@ STATIC_IFN_KUNIT void handle_hpd_irq_helper(struct amdgpu_dm_connector *aconnect
 	if (adev->dm.disable_hpd_irq)
 		return;
 
-	rpm_active = amdgpu_dm_irq_rpm_get(dev);
+	if (!amdgpu_dm_irq_rpm_get(dev, &rpm_active))
+		return;
 
 	/*
 	 * In case of failure or MST no need to update connector status or notify the OS
@@ -1538,7 +1546,10 @@ STATIC_IFN_KUNIT void handle_hpd_rx_irq(void *param)
 	if (adev->dm.disable_hpd_irq)
 		return;
 
-	bool rpm_active = amdgpu_dm_irq_rpm_get(dev);
+	bool rpm_active = false;
+
+	if (!amdgpu_dm_irq_rpm_get(dev, &rpm_active))
+		return;
 
 	/*
 	 * TODO:Temporary add mutex to protect hpd interrupt not have a gpio

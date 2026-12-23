@@ -189,8 +189,41 @@ static const struct baco_cmd_entry si_clean_baco_tbl[] = {
 	{ CMD_WRITE, mmCP_PFP_UCODE_ADDR, 0, 0, 0, 0 }
 };
 
+/* Run the hardware BACO exit sequence. Returns true when the post-powergood
+ * table ran to completion.
+ */
+static bool si_baco_exit_sequence(struct pp_hwmgr *hwmgr)
+{
+	if (!baco_program_registers(hwmgr, si_exit_baco_pre_pwrgood_tbl,
+				    ARRAY_SIZE(si_exit_baco_pre_pwrgood_tbl)))
+		return false;
+
+	if (!baco_program_registers(hwmgr, si_exit_baco_pwrgood_tbl,
+				    ARRAY_SIZE(si_exit_baco_pwrgood_tbl))) {
+		/* Windows PhwSIslands_LeakageVoltageWorkAround retry */
+		si_baco_leakage_voltage_workaround(hwmgr);
+		if (!baco_program_registers(hwmgr, si_exit_baco_pwrgood_tbl,
+					    ARRAY_SIZE(si_exit_baco_pwrgood_tbl)))
+			return false;
+	}
+
+	return baco_program_registers(hwmgr, si_exit_baco_post_pwrgood_tbl,
+				      ARRAY_SIZE(si_exit_baco_post_pwrgood_tbl));
+}
+
+/* The init-complete scratch registers gate ASIC init on the next resume. A
+ * failed BACO transition must leave them clear or the driver believes the
+ * card is already initialised while its clocks are still off.
+ */
+static void si_baco_clear_scratch(struct amdgpu_device *adev)
+{
+	WREG32(mmBIOS_SCRATCH_6, 0);
+	WREG32(mmBIOS_SCRATCH_7, 0);
+}
+
 int si_baco_set_state(struct pp_hwmgr *hwmgr, enum BACO_STATE state)
 {
+	struct amdgpu_device *adev = hwmgr->adev;
 	enum BACO_STATE cur_state;
 
 	smu7_baco_get_state(hwmgr, &cur_state);
@@ -200,39 +233,38 @@ int si_baco_set_state(struct pp_hwmgr *hwmgr, enum BACO_STATE state)
 		return 0;
 
 	if (state == BACO_STATE_IN) {
-		baco_program_registers(hwmgr, si_gpio_tbl, ARRAY_SIZE(si_gpio_tbl));
-		baco_program_registers(hwmgr, si_enable_fb_req_rej_tbl,
-				       ARRAY_SIZE(si_enable_fb_req_rej_tbl));
-		baco_program_registers(hwmgr, si_use_bclk_tbl, ARRAY_SIZE(si_use_bclk_tbl));
-		baco_program_registers(hwmgr, si_turn_off_plls_tbl,
-				       ARRAY_SIZE(si_turn_off_plls_tbl));
-		if (baco_program_registers(hwmgr, si_enter_baco_tbl,
+		if (baco_program_registers(hwmgr, si_gpio_tbl, ARRAY_SIZE(si_gpio_tbl)) &&
+		    baco_program_registers(hwmgr, si_enable_fb_req_rej_tbl,
+					   ARRAY_SIZE(si_enable_fb_req_rej_tbl)) &&
+		    baco_program_registers(hwmgr, si_use_bclk_tbl, ARRAY_SIZE(si_use_bclk_tbl)) &&
+		    baco_program_registers(hwmgr, si_turn_off_plls_tbl,
+					   ARRAY_SIZE(si_turn_off_plls_tbl)) &&
+		    baco_program_registers(hwmgr, si_enter_baco_tbl,
 					   ARRAY_SIZE(si_enter_baco_tbl)))
 			return 0;
 
+		dev_err(adev->dev, "si: BACO entry failed, backing out\n");
+		/* The PLLs may already be off: run the exit sequence and
+		 * clear the scratch registers before reporting the failure.
+		 */
+		msleep(20);
+		if (!si_baco_exit_sequence(hwmgr))
+			dev_err(adev->dev, "si: BACO back-out failed\n");
+		si_baco_clear_scratch(adev);
+		return -EINVAL;
 	} else if (state == BACO_STATE_OUT) {
 		/* HW requires at least 20ms between regulator off and on
 		 * (the Windows engine's BacoStateMachine enforces the
 		 * same dwell with a timer) */
 		msleep(20);
 		/* Execute Hardware BACO exit sequence */
-		if (baco_program_registers(hwmgr, si_exit_baco_pre_pwrgood_tbl,
-					   ARRAY_SIZE(si_exit_baco_pre_pwrgood_tbl))) {
-			if (!baco_program_registers(hwmgr, si_exit_baco_pwrgood_tbl,
-						    ARRAY_SIZE(si_exit_baco_pwrgood_tbl))) {
-				/* Windows PhwSIslands_LeakageVoltageWorkAround retry */
-				si_baco_leakage_voltage_workaround(hwmgr);
-				if (!baco_program_registers(hwmgr, si_exit_baco_pwrgood_tbl,
-							    ARRAY_SIZE(si_exit_baco_pwrgood_tbl)))
-					return -EINVAL;
-			}
-			if (baco_program_registers(hwmgr, si_exit_baco_post_pwrgood_tbl,
-						   ARRAY_SIZE(si_exit_baco_post_pwrgood_tbl))) {
-				if (baco_program_registers(hwmgr, si_clean_baco_tbl,
-							   ARRAY_SIZE(si_clean_baco_tbl)))
-					return 0;
-			}
-		}
+		if (si_baco_exit_sequence(hwmgr) &&
+		    baco_program_registers(hwmgr, si_clean_baco_tbl,
+					   ARRAY_SIZE(si_clean_baco_tbl)))
+			return 0;
+
+		dev_err(adev->dev, "si: BACO exit failed\n");
+		si_baco_clear_scratch(adev);
 	}
 
 	return -EINVAL;

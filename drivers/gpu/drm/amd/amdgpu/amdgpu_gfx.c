@@ -754,7 +754,7 @@ int amdgpu_gfx_enable_kcq(struct amdgpu_device *adev, int xcc_id)
 		/* This situation may be hit in the future if a new HW
 		 * generation exposes more than 64 queues. If so, the
 		 * definition of queue_mask needs updating */
-		if (WARN_ON(i > (sizeof(queue_mask)*8))) {
+		if (WARN_ON(i >= (sizeof(queue_mask)*8))) {
 			dev_err(adev->dev, "Invalid KCQ enabled: %d\n", i);
 			break;
 		}
@@ -2929,12 +2929,13 @@ void amdgpu_gfx_profile_ring_begin_use(struct amdgpu_ring *ring)
 	int r;
 
 	/*
-	 * SI PowerPlay enables od_enabled by default so legacy/Oland OC and
-	 * power-limit controls remain available, while si_set_power_profile_mode()
-	 * safely adjusts activity thresholds without disturbing OD clocks or
-	 * user-selected CUSTOM profiles.
+	 * On SI an automatic profile switch halts and re-uploads the SMC
+	 * state on every burst of work (and again after the idle timeout):
+	 * that stutters and exercises exactly the operation the driver
+	 * comments blame for wedging the SMC.  The SMC's own level
+	 * selection is good enough there, so leave the profile alone.
 	 */
-	if (adev->family != AMDGPU_FAMILY_SI &&
+	if (adev->family == AMDGPU_FAMILY_SI ||
 	    amdgpu_dpm_is_overdrive_enabled(adev))
 		return;
 
@@ -2969,7 +2970,7 @@ void amdgpu_gfx_profile_ring_end_use(struct amdgpu_ring *ring)
 {
 	struct amdgpu_device *adev = ring->adev;
 
-	if (adev->family != AMDGPU_FAMILY_SI &&
+	if (adev->family == AMDGPU_FAMILY_SI ||
 	    amdgpu_dpm_is_overdrive_enabled(adev))
 		return;
 

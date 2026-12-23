@@ -162,8 +162,11 @@ void amdgpu_bo_placement_from_domain(struct amdgpu_bo *abo, u32 domain)
 			places[c].fpfn = base_fpfn;
 			places[c].lpfn = visible_pfn;
 			places[c].mem_type = TTM_PL_VRAM;
-			places[c].flags = place_flags | TTM_PL_FLAG_TOPDOWN |
-					  TTM_PL_FLAG_FALLBACK;
+			/* No TTM_PL_FLAG_FALLBACK: listing the BAR second
+			 * already expresses the preference, and the flag
+			 * makes TTM evict other VRAM before trying it.
+			 */
+			places[c].flags = place_flags | TTM_PL_FLAG_TOPDOWN;
 			c++;
 		} else {
 			places[c].fpfn = base_fpfn;
@@ -774,6 +777,10 @@ int amdgpu_bo_create(struct amdgpu_device *adev,
 	*bo_ptr = bo;
 
 	trace_amdgpu_bo_create(bo);
+
+	/* Treat CPU_ACCESS_REQUIRED only as a hint if given by UMD */
+	if (bp->type == ttm_bo_type_device)
+		bo->flags &= ~AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
 
 	return 0;
 

@@ -273,10 +273,20 @@ static ssize_t amdgpu_evict_vram_store(struct device *dev,
 	 * use the selective idle-only sweep so an explicit evict does not
 	 * move the protected PID nor in-flight BOs.
 	 */
+	r = pm_runtime_get_sync(ddev->dev);
+	if (r < 0) {
+		pm_runtime_put_autosuspend(ddev->dev);
+		return r;
+	}
+
+	down_read(&adev->reset_domain->sem);
 	if (READ_ONCE(adev->keep_vram_pid) > 0)
 		r = amdgpu_ttm_evict_vram_for_keep_pid(adev);
 	else
 		r = amdgpu_ttm_evict_resources(adev, TTM_PL_VRAM);
+	up_read(&adev->reset_domain->sem);
+
+	pm_runtime_put_autosuspend(ddev->dev);
 	if (r) {
 		dev_err(adev->dev, "amdgpu: evict_vram failed (%d)\n", r);
 		return r;
@@ -317,8 +327,7 @@ static ssize_t amdgpu_keep_vram_pid_store(struct device *dev,
 	dev_info(adev->dev, "amdgpu: keep_vram_pid set to %d\n", pid);
 
 	/* Latch-only: protection applies to future pressure evictions via
-	 * amdgpu_ttm_bo_eviction_valuable() and to new VRAM allocations via
-	 * the evict_vram_enabled alloc guard. No immediate bulk evict here:
+	 * amdgpu_ttm_bo_eviction_valuable(). No immediate bulk evict here:
 	 * moving VRAM under executing gfx IBs caused gfxhub faults at 0x0
 	 * and CP stalls ~2-3s after store (20261004-003247/010820).
 	 * Use "echo 1 > evict_vram" for an explicit (idle-only) sweep.

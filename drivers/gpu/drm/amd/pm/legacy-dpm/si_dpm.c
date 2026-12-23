@@ -6847,9 +6847,13 @@ static int si_dpm_set_fan_control_mode(void *handle, u32 mode)
 
 	switch (mode) {
 	case AMD_FAN_CTRL_NONE:
-		/* no fan speed control: stop driving the fan */
+		/* no automatic control: run the fan flat out instead of
+		 * leaving it at whatever duty it last had
+		 */
 		if (adev->pm.dpm.fan.ucode_fan_control)
 			si_fan_ctrl_stop_smc_fan_control(adev);
+		si_fan_ctrl_set_static_mode(adev, FDO_PWM_MODE_STATIC);
+		si_dpm_set_fan_speed_pwm(adev, 255);
 		break;
 	case AMD_FAN_CTRL_MANUAL:
 		/* manual: the driver programs the duty, so the SMC must not */
@@ -7242,14 +7246,25 @@ static int si_power_control_set_level(struct amdgpu_device *adev)
 		return ret;
 	ret = si_populate_smc_tdp_limits(adev, new_ps);
 	if (ret)
-		return ret;
+		goto resume_and_fail;
 	ret = si_populate_smc_tdp_limits_2(adev, new_ps);
 	if (ret)
-		return ret;
+		goto resume_and_fail;
 	ret = si_resume_smc(adev);
 	if (ret)
 		return ret;
-	return si_set_sw_state(adev);
+	ret = si_set_sw_state(adev);
+	if (ret)
+		return ret;
+
+	/* The restrict above parked the SMC on level 0; put the level the
+	 * user asked for back, like the PowerPlay backend does.
+	 */
+	return si_dpm_force_performance_level(adev, adev->pm.dpm.forced_level);
+
+resume_and_fail:
+	si_resume_smc(adev);
+	return ret;
 }
 
 static void si_set_vce_clock(struct amdgpu_device *adev,

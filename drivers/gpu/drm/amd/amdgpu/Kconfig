@@ -119,7 +119,7 @@ config GCOV_PROFILE_AMDGPU
 
 config DRM_AMDGPU_KUNIT_TEST
 	bool "KUnit tests for amdgpu"
-	depends on DRM_AMDGPU && KUNIT
+	depends on DRM_AMDGPU=y && KUNIT
 	depends on DRM_AMDGPU_SI
 	select DRM_KUNIT_TEST_HELPERS
 	default n

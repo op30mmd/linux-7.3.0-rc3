@@ -3032,8 +3032,16 @@ static int amdgpu_pmops_runtime_suspend(struct device *dev)
 		adev->mp1_state = PP_MP1_STATE_UNLOAD;
 
 	ret = amdgpu_device_prepare(drm_dev);
-	if (ret)
+	if (ret) {
+		/* A failed prepare must not leave the device marked as being
+		 * in a runtime PM transition: the display resume path keys
+		 * off in_runpm.
+		 */
+		adev->in_runpm = false;
+		adev->mp1_state = PP_MP1_STATE_NONE;
+		drm_dev->switch_power_state = DRM_SWITCH_POWER_ON;
 		return ret;
+	}
 	ret = amdgpu_device_suspend(drm_dev, false);
 	if (ret) {
 		adev->in_runpm = false;
@@ -3063,12 +3071,24 @@ static int amdgpu_pmops_runtime_suspend(struct device *dev)
 		dev_info(&pdev->dev, "runtime suspend: entering BACO\n");
 		ret = amdgpu_device_baco_enter(adev);
 		if (ret) {
+			int r;
+
 			dev_err(&pdev->dev, "runtime suspend: BACO failed: %d\n",
 				ret);
 			amdgpu_device_load_pci_state(pdev);
 			pci_set_master(pdev);
-			amdgpu_device_resume(drm_dev, false);
+			r = amdgpu_device_resume(drm_dev, false);
 			adev->in_runpm = false;
+			if (r) {
+				/* The card did not come back. Report it so the
+				 * PM core stops the transition; the next access
+				 * retries BACO exit from a clean state.
+				 */
+				dev_err(&pdev->dev,
+					"runtime suspend: resume after failed BACO failed: %d\n",
+					r);
+				return r;
+			}
 			return -EBUSY;
 		}
 	}
@@ -3101,8 +3121,10 @@ static int amdgpu_pmops_runtime_resume(struct device *dev)
 		pci_set_power_state(pdev, PCI_D0);
 		amdgpu_device_load_pci_state(pdev);
 		ret = pci_enable_device(pdev);
-		if (ret)
+		if (ret) {
+			adev->in_runpm = false;
 			return ret;
+		}
 		pci_set_master(pdev);
 	} else if (adev->pm.rpm_mode == AMDGPU_RUNPM_BOCO) {
 		/* Only need to handle PCI state in the driver for ATPX
@@ -3113,11 +3135,14 @@ static int amdgpu_pmops_runtime_resume(struct device *dev)
 			(adev->pm.rpm_mode == AMDGPU_RUNPM_BAMACO)) {
 		dev_info(&pdev->dev, "runtime resume: exiting BACO\n");
 		ret = amdgpu_device_baco_exit(adev);
-		if (ret)
-			dev_err(&pdev->dev, "runtime resume: BACO exit failed: %d\n",
-				ret);
 		amdgpu_device_load_pci_state(pdev);
 		pci_set_master(pdev);
+		if (ret) {
+			dev_err(&pdev->dev, "runtime resume: BACO exit failed: %d\n",
+				ret);
+			adev->in_runpm = false;
+			return ret;
+		}
 	}
 	ret = amdgpu_device_resume(drm_dev, false);
 	if (ret) {

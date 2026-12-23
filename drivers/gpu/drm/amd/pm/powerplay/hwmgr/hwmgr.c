@@ -23,6 +23,7 @@
 
 #include "pp_debug.h"
 #include <linux/delay.h>
+#include <linux/firmware.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/types.h>
@@ -58,6 +59,23 @@ static void hwmgr_init_default_caps(struct pp_hwmgr *hwmgr);
 static int hwmgr_set_user_specify_caps(struct pp_hwmgr *hwmgr);
 static int fiji_set_asic_special_caps(struct pp_hwmgr *hwmgr);
 static int tonga_set_asic_special_caps(struct pp_hwmgr *hwmgr);
+
+/* Same value as radeon's BONAIRE_MC_UCODE_SIZE: the old MC firmware makes
+ * MCLK DPM unstable on some R7 260X cards.
+ */
+#define CIK_BONAIRE_MC_UCODE_SIZE	7866
+
+static bool cik_has_old_bonaire_mc_ucode(struct amdgpu_device *adev)
+{
+	const struct mc_firmware_header_v1_0 *hdr;
+
+	if (!adev->gmc.fw)
+		return false;
+
+	hdr = (const struct mc_firmware_header_v1_0 *)adev->gmc.fw->data;
+	return le32_to_cpu(hdr->header.ucode_size_bytes) ==
+	       CIK_BONAIRE_MC_UCODE_SIZE * 4;
+}
 static int topaz_set_asic_special_caps(struct pp_hwmgr *hwmgr);
 static int ci_set_asic_special_caps(struct pp_hwmgr *hwmgr);
 #ifdef CONFIG_DRM_AMDGPU_SI
@@ -134,7 +152,8 @@ int hwmgr_early_init(struct pp_hwmgr *hwmgr)
 			 * R7 260X cards with old MC ucode: MCLK DPM is unstable
 			 */
 			if (adev->pdev->subsystem_vendor == 0x106B ||
-			    adev->pdev->device == 0x6658) {
+			    (adev->pdev->device == 0x6658 &&
+			     cik_has_old_bonaire_mc_ucode(adev))) {
 				dev_info(adev->dev, "disabling MCLK DPM on quirky ASIC");
 				adev->pm.pp_feature &= ~PP_MCLK_DPM_MASK;
 				hwmgr->feature_mask &= ~PP_MCLK_DPM_MASK;
